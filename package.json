@@ -1,0 +1,23 @@
+{
+  "name": "coro",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "sync": "vite build && cap sync"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.7.2",
+    "@capacitor/core": "^8.7.2",
+    "@capacitor/ios": "^8.7.2",
+    "@fontsource-variable/bricolage-grotesque": "^6.0.3",
+    "peerjs": "^1.5.5"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.7.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}
