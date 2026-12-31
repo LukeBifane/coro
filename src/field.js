@@ -55,7 +55,7 @@ export class Field {
     this.loop = (t) => {
       if (!canvas.isConnected) { this.gl.getExtension('WEBGL_lose_context')?.loseContext(); return; }
       requestAnimationFrame(this.loop);
-      this.draw(t);
+      if (!Field.paused) this.draw(t);
     };
     requestAnimationFrame(this.loop);
   }

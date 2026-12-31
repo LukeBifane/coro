@@ -15,6 +15,7 @@
     "@capacitor/share": "^8.0.4",
     "@fontsource-variable/hanken-grotesk": "^6.0.2",
     "@fontsource-variable/unbounded": "^6.0.2",
+    "opus-decoder": "^0.7.12",
     "peerjs": "^1.5.5",
     "qrcode-generator": "^2.0.4"
   },

@@ -11,25 +11,27 @@ export const CLICK_ID = 'click';
 // Diretta: ogni campione ha un numero, e il lettore sa quale deve suonare adesso.
 // Il ritardo comune lascia spazio a rete, Bluetooth e cursore Anticipo.
 export const LIVE_RATE = 48000;
-const LIVE_DELAY = 1100; // ms
+const LIVE_DELAY = 2000; // ms
 
 // Lettore della diretta. Gira nell'AudioWorklet o, dove manca (iPhone su pagine
 // http del Wi-Fi), in uno ScriptProcessor. Dentro non usa nulla di esterno.
 class Player {
   constructor(rate, hard, soft, max) {
-    Object.assign(this, { rate, hard, soft, max, size: rate * 4 });
+    Object.assign(this, { rate, hard, soft, max, size: rate * 6 });
     this.buf = new Float32Array(this.size * 2);
     this.start = this.end = 0;
     this.pos = null; this.speed = 1; this.gain = 0; this.errs = []; this.goal = null;
   }
   push(n, pcm) {
-    if (n !== this.end) this.start = n; // buco: riparto da qui
     const len = pcm.length / 2;
+    if (n < this.end - this.size || n > this.end + this.size || this.end === 0) this.start = n;
+    // Pezzo perso: lo lascio vuoto, senza buttare quello che è già arrivato.
+    else for (let i = this.end; i < n; i++) { const k = (i % this.size) * 2; this.buf[k] = this.buf[k + 1] = 0; }
     for (let i = 0; i < len; i++) {
       const k = ((n + i) % this.size) * 2;
       this.buf[k] = pcm[i * 2] / 32768; this.buf[k + 1] = pcm[i * 2 + 1] / 32768;
     }
-    this.end = n + len;
+    this.end = Math.max(n + len, this.start === n ? 0 : this.end);
     this.start = Math.max(this.start, this.end - this.size);
   }
   steer(time) {
@@ -75,6 +77,8 @@ export class Engine {
     this.clock = clock; // () => ms, orologio condiviso della festa
     this.offsetMs = 0; // positivo = questa cassa suona prima
     this.volume = 1;
+    this.muted = false;
+    this.pocket = null;
     this.target = { id: null, playing: false, pos: 0, at: 0 };
     this.buffer = null;
     this.bufferId = null;
@@ -86,21 +90,66 @@ export class Engine {
 
   // Va chiamata dentro un tocco dell'utente, altrimenti iOS blocca l'audio.
   async unlock() {
-    if (!this.ctx) {
-      // Su iPhone fa suonare anche con l'interruttore silenzioso attivo.
-      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      this.ctx = new Ctx({ latencyHint: 'balanced' });
-      this.master = this.ctx.createGain();
-      this.master.gain.value = this.volume;
-      this.master.connect(this.ctx.destination);
-      this.meter = this.ctx.createAnalyser();
-      this.meter.fftSize = 1024;
-      this.master.connect(this.meter);
-      this.wave = new Float32Array(1024);
-      this.timer = setInterval(() => this.tick(), 400);
-    }
+    if (!this.ctx) this.build();
+    if (!this.timer) this.timer = setInterval(() => this.tick(), 400);
     if (this.ctx.state !== 'running') await this.ctx.resume();
+  }
+
+  build() {
+    // Su iPhone fa suonare anche con l'interruttore silenzioso attivo.
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    this.ctx = new Ctx({ latencyHint: 'balanced' });
+    this.master = this.ctx.createGain();
+    this.master.gain.value = this.muted ? 0 : this.volume;
+    this.meter = this.ctx.createAnalyser();
+    this.meter.fftSize = 1024;
+    this.master.connect(this.meter);
+    this.wave = new Float32Array(1024);
+    this.workletReady = null;
+    this.latency = null;
+    this.stuck = 0;
+    this.route();
+  }
+
+  // Uscita: diretta, oppure attraverso un elemento audio. Il secondo modo può
+  // far continuare la musica su iPhone anche a schermo spento.
+  route() {
+    if (!this.pocket) { this.master.connect(this.ctx.destination); return; }
+    const out = this.ctx.createMediaStreamDestination();
+    this.master.connect(out);
+    this.pocket.srcObject = out.stream;
+    this.pocket.play().catch(() => {});
+  }
+
+  // Da chiamare dentro un tocco.
+  setPocket(on) {
+    if (on === !!this.pocket) return;
+    this.pocket?.pause();
+    this.pocket = on ? new Audio() : null;
+    return this.restart();
+  }
+
+  // Rifà da capo l'uscita audio. Serve quando il telefono cambia cassa e il
+  // browser resta collegato a quella vecchia, cioè muto.
+  async restart() {
+    const old = this.ctx, live = !!this.live;
+    this.stop();
+    this.stopLive();
+    this.build();
+    old?.close().catch(() => {});
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+    if (live) await this.startLive();
+    this.apply();
+  }
+
+  // Ritardo dell'uscita (il Bluetooth pesa). Il valore che dà il browser salta:
+  // lo ammorbidisco, altrimenti ogni salto si sente come un taglio.
+  outDelay() {
+    const now = Math.min(this.ctx.outputLatency || 0, 0.6);
+    if (this.latency === null || Math.abs(now - this.latency) > 0.25) this.latency = now;
+    else this.latency += (now - this.latency) * 0.1;
+    return this.latency;
   }
 
   get blocked() {
@@ -177,6 +226,7 @@ export class Engine {
   // n: numero del primo campione. t0: istante della festa in cui è nato il campione 0.
   pushLive(n, t0, pcm) {
     const live = this.live;
+    this.lastPush = performance.now();
     if (!live?.node) return;
     const first = live.t0 === null || Math.abs(live.t0 - t0) > 500;
     live.t0 = t0;
@@ -187,7 +237,7 @@ export class Engine {
   aimLive(jump = false) {
     const live = this.live;
     if (!live?.node || live.t0 === null || this.blocked) return;
-    const out = Math.min(this.ctx.outputLatency || 0, 0.4);
+    const out = this.outDelay();
     const n = ((this.clock() - live.t0 - LIVE_DELAY + this.offsetMs) / 1000 + out) * LIVE_RATE;
     live.aim({ n, at: this.ctx.currentTime, jump });
   }
@@ -200,7 +250,16 @@ export class Engine {
 
   setVolume(v) {
     this.volume = v;
-    if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03);
+    this.fade();
+  }
+
+  setMuted(on) {
+    this.muted = on;
+    this.fade();
+  }
+
+  fade() {
+    if (this.ctx) this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.03);
   }
 
   // Punto del brano previsto adesso, senza ritardi (per la barra).
@@ -213,7 +272,7 @@ export class Engine {
   // Punto del brano da mandare adesso alla cassa perché si senta a tempo.
   wanted() {
     const t = this.target;
-    const out = Math.min(this.ctx.outputLatency || 0, 0.8);
+    const out = this.outDelay();
     return t.pos + (this.clock() - t.at + this.offsetMs) / 1000 + out;
   }
 
@@ -257,7 +316,11 @@ export class Engine {
   }
 
   tick() {
-    if (this.blocked) return;
+    if (this.blocked) { this.ctx.resume().catch(() => {}); return; }
+    // Il browser dice che suona, ma il suo orologio è fermo: uscita bloccata.
+    this.stuck = this.ctx.currentTime === this.lastTime ? this.stuck + 1 : 0;
+    this.lastTime = this.ctx.currentTime;
+    if (this.stuck >= 4) { this.stuck = 0; this.restart().catch(() => {}); return; }
     if (this.live) return this.aimLive();
     if (!this.src) {
       // Audio tornato dopo un'interruzione (telefonata, app in pausa).
@@ -272,7 +335,9 @@ export class Engine {
     const err = [...this.errors].sort((a, b) => a - b)[2]; // mediana
     this.errors = [];
     this.lastError = err;
-    if (Math.abs(err) > HARD_ERR) return this.apply();
+    // Riparto solo se l'errore si conferma: un singolo sbalzo passa da solo.
+    this.far = Math.abs(err) > HARD_ERR ? (this.far || 0) + 1 : 0;
+    if (this.far >= 2 || Math.abs(err) > 0.4) { this.far = 0; return this.apply(); }
     const rate = Math.abs(err) < SOFT_ERR
       ? 1
       : 1 + Math.max(-MAX_RATE, Math.min(MAX_RATE, err / 4));
@@ -300,6 +365,7 @@ export class Engine {
     this.stop();
     this.stopLive();
     clearInterval(this.timer);
+    this.pocket?.pause();
     this.ctx?.close();
   }
 }

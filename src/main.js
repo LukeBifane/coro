@@ -2,8 +2,8 @@ import '@fontsource-variable/unbounded';
 import '@fontsource-variable/hanken-grotesk';
 import './style.css';
 import { Host, Guest, CODE_LEN } from './party.js';
-import { PORT, codeIp } from './lan.js';
-import { letSleep, stayAwake } from './awake.js';
+import { PORT, canHost, codeIp } from './lan.js';
+import { isIphone, letSleep, stayAwake } from './awake.js';
 import { CLICK_ID } from './engine.js';
 import { liveApps, openApp } from './live.js';
 import { Field, HUES } from './field.js';
@@ -51,6 +51,8 @@ const hue = (i) => HUES[i % HUES.length];
 const html = (s) => { const t = document.createElement('template'); t.innerHTML = s.trim(); return t.content.firstChild; };
 
 function home(error = '') {
+  document.querySelector('.dark')?.remove();
+  Field.paused = false;
   clearInterval(ticker);
   party = null;
   letSleep();
@@ -138,14 +140,16 @@ function places(n) {
 }
 
 const devices = (h) => [
-  { id: 'me', me: true, name: h.name, hue: 0, offset: h.engine.offsetMs, volume: h.engine.volume },
+  { id: 'me', me: true, name: h.name, hue: 0, offset: h.engine.offsetMs, volume: h.engine.volume, muted: h.engine.muted },
   ...h.guests.values(),
 ];
 
 function status(h, d) {
+  if (d.muted) return 'muta';
   if (d.me) return h.live && !h.live.here ? 'muto per ora' : 'questo telefono';
   if (d.blocked) return 'da riattivare';
   if (d.failed) return 'non legge il brano';
+  if (d.weak && h.live) return 'segnale debole';
   if (d.progress != null && !h.live) return `riceve ${d.progress}%`;
   return 'collegata';
 }
@@ -174,6 +178,8 @@ function hostView() {
         <p id="livehint" aria-live="polite"></p>
         <p id="here" class="here" aria-live="polite"></p>
         <div class="apps" id="apps"></div>
+        <p class="small">Puoi lasciare Spotify in primo piano. Per spegnere lo schermo metti il telefono a faccia in giù o in tasca, senza premere il tasto di accensione.</p>
+        <button class="ghost" data-dark>Schermo nero</button>
         <button class="go" id="endlive">Ferma la diretta</button></div>
       <p class="error" data-err role="alert"></p>
     </section>
@@ -183,6 +189,7 @@ function hostView() {
       <p id="busy" hidden>Ferma la diretta per suonare i tuoi brani.</p>
       <p id="empty">Scegli i file audio salvati sul telefono. Gli altri li ricevono da qui, non devono averli.</p>
       <ul class="list" id="tracks"></ul>
+      <button class="ghost" data-dark>Schermo nero</button>
       <div class="dock" id="dock"><div>
         <div class="row between"><span class="cut" id="now" style="font-weight:700"></span><span class="time" id="time"></span></div>
         <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Posizione nel brano">
@@ -203,6 +210,7 @@ function hostView() {
   $('#invite').onclick = openInvite;
   $('#cal').onclick = () => party.calibrate(!party.calibrating);
   app.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab; drawHost(); }));
+  app.querySelectorAll('[data-dark]').forEach((b) => (b.onclick = goDark));
   $('#golive').onclick = async (e) => {
     const b = e.currentTarget;
     b.disabled = true;
@@ -230,7 +238,7 @@ function hostView() {
     if (!h?.guests) return [];
     const ds = devices(h), w = cv.clientWidth, ht = cv.clientHeight, r = ds.length < 3 ? 40 : ds.length === 3 ? 34 : 25;
     const on = !!h.live || h.engine.target.playing;
-    return places(ds.length).map(([x, y], i) => ({ x: x * w, y: y * ht, r, hue: hue(ds[i].hue), on: on && !(ds[i].me && h.live && !h.live.here) }));
+    return places(ds.length).map(([x, y], i) => ({ x: x * w, y: y * ht, r, hue: hue(ds[i].hue), on: on && !ds[i].muted && !(ds[i].me && h.live && !h.live.here) }));
   }, () => party?.level?.() ?? 0);
   drawHost();
   ticker = setInterval(drawTime, 250);
@@ -280,6 +288,17 @@ function openSheet(id) {
   const top = html('<div class="row between"><h2 class="cut"></h2><button class="ghost">Fatto</button></div>');
   top.children[0].textContent = d.name;
   top.children[1].onclick = () => sheet.close();
+  const quiet = html('<div class="nudge"><button class="ghost" type="button"></button><button class="ghost" type="button"></button></div>');
+  sheet.paint = () => {
+    const m = h.isMuted(id);
+    quiet.children[0].setAttribute('aria-pressed', m);
+    quiet.children[0].textContent = m ? 'Riattiva' : 'Muta';
+    quiet.children[1].textContent = h.isSolo(id) ? 'Riattiva tutte' : 'Solo questa';
+    quiet.children[1].hidden = !h.guests.size;
+  };
+  quiet.children[0].onclick = () => h.mute(id, !h.isMuted(id));
+  quiet.children[1].onclick = () => h.solo(id);
+  sheet.paint();
   const vol = slider('Volume', 0, 100, 1, Math.round(d.volume * 100), (v) => `${v}%`, (v) => {
     if (d.me) h.engine.setVolume(v / 100); else h.setGuest(id, 'volume', v / 100);
   });
@@ -288,7 +307,7 @@ function openSheet(id) {
   });
   const note = html('<p class="small">Se senti questa cassa in ritardo rispetto alle altre, tocca Prima.</p>');
   const box = html('<div class="stack"></div>');
-  box.append(top, vol, time, btns, note);
+  box.append(top, quiet, vol, time, btns, note);
   sheet.replaceChildren(box);
   sheet.time = time;
   sheet.onclick = (e) => { if (e.target === sheet) sheet.close(); };
@@ -354,7 +373,7 @@ function drawHost() {
   const sheet = $('#sheet');
   if (sheet.open) {
     const d = ds.find((x) => x.id === sheet.dataset.id);
-    if (d) sheet.time.put(d.offset); else if (sheet.dataset.id !== 'invite') sheet.close();
+    if (d) { sheet.time.put(d.offset); sheet.paint(); } else if (sheet.dataset.id !== 'invite') sheet.close();
   }
 
   app.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
@@ -404,10 +423,27 @@ function drawTime() {
   if (party.live) {
     text($('#livehint'), party.liveSilent
       ? 'Non sento musica. Premi play nella tua app. Se sta già suonando, quell’app non permette la diretta (per esempio SoundCloud).'
-      : 'Fai partire la musica nella tua app: arriva alle casse dopo circa un secondo.');
+      : 'Fai partire la musica nella tua app: arriva alle casse dopo circa due secondi.');
     text($('#here'), party.live.here ? 'Suona anche la cassa di questo telefono.'
       : 'Per far suonare anche la cassa di questo telefono, chiudi del tutto l’app di musica e riaprila adesso.');
   }
+}
+
+// Schermo tutto nero: su OLED è quasi come spento, ma il telefono resta sveglio.
+function goDark() {
+  const d = html('<button class="dark"><span>Tocca due volte per tornare</span></button>');
+  let last = 0;
+  d.onclick = () => {
+    const now = Date.now();
+    if (now - last < 450) { d.remove(); Field.paused = false; return; }
+    last = now;
+    d.classList.remove('off');
+    clearTimeout(d.timer);
+    d.timer = setTimeout(() => d.classList.add('off'), 2500);
+  };
+  d.timer = setTimeout(() => d.classList.add('off'), 2500);
+  Field.paused = true;
+  document.body.append(d);
 }
 
 function guestView() {
@@ -418,10 +454,13 @@ function guestView() {
     <header class="stage"><canvas aria-hidden="true"></canvas>
       <div class="top row between"><h2 class="cut" id="who"></h2><button class="ghost" id="leave">Esci</button></div>
       <div class="now"><p id="st" aria-live="polite"></p><strong id="now"></strong>
-        <div class="row"><p>Tieni questa pagina aperta e lo schermo acceso.</p><button class="ghost" id="tune">Regola</button></div></div></header>
+        <div class="keys"><button class="ghost" id="mute" aria-pressed="false">Muta</button><button class="ghost" id="tune">Regola</button><button class="ghost" id="dark">Schermo nero</button></div>
+        <p class="small">${canHost ? 'Puoi spegnere lo schermo: la musica continua.' : 'Lascia aperta questa pagina e non bloccare il telefono.'}</p></div></header>
     <dialog id="sheet"></dialog>`;
   $('#leave').onclick = () => { party.close(); home(); };
-  $('#wake').onclick = async () => { stayAwake(); await party.engine.unlock(); drawGuest(); };
+  $('#wake').onclick = async () => { stayAwake(); await Promise.race([party.engine.unlock(), new Promise((r) => setTimeout(r, 700))]); if (party.engine.blocked) await party.engine.restart(); drawGuest(); };
+  $('#mute').onclick = () => party.setMuted(!party.engine.muted);
+  $('#dark').onclick = goDark;
   let time = null;
   $('#tune').onclick = () => {
     const sheet = $('#sheet');
@@ -432,6 +471,21 @@ function guestView() {
     time = parts[0];
     const box = html('<div class="stack"></div>');
     box.append(top, ...parts, html('<p class="small">Se senti questa cassa in ritardo rispetto alle altre, tocca Prima. Se è in anticipo, tocca Dopo.</p>'));
+    const again = html('<button class="ghost">Non si sente? Riavvia l’audio</button>');
+    again.onclick = async () => { stayAwake(); await party.engine.restart(); again.textContent = 'Audio riavviato'; };
+    box.append(again);
+    if (isIphone) {
+      const lock = html('<button class="ghost"></button>');
+      const paint = () => { lock.textContent = party.engine.pocket ? 'Torna alla modalità normale' : 'Prova con lo schermo bloccato'; };
+      lock.onclick = async () => {
+        const on = !party.engine.pocket;
+        if (on) letSleep(); else stayAwake();
+        await party.engine.setPocket(on);
+        paint();
+      };
+      paint();
+      box.append(lock, html('<p class="small">Sperimentale: dopo averla attivata blocca l’iPhone. Se la musica si ferma, torna alla modalità normale e usa Schermo nero.</p>'));
+    }
     sheet.replaceChildren(box);
     sheet.onclick = (e) => { if (e.target === sheet) sheet.close(); };
     sheet.showModal();
@@ -440,7 +494,7 @@ function guestView() {
   const cv = $('canvas');
   new Field(cv, () => [{
     x: cv.clientWidth / 2, y: cv.clientHeight * 0.36, r: Math.min(96, cv.clientWidth * 0.22), hue: hue(party?.hue ?? 1),
-    on: !!party?.live || !!party?.engine.target.playing,
+    on: !party?.engine.muted && (!!party?.live || !!party?.engine.target.playing),
   }], () => party?.level?.() ?? 0);
   drawGuest();
 }
@@ -451,10 +505,14 @@ function drawGuest() {
   if (!$('#who')) return;
   text($('#who'), g.name);
   $('#wake').hidden = !g.engine.blocked;
+  $('#mute').setAttribute('aria-pressed', g.engine.muted);
+  text($('#mute'), g.engine.muted ? 'Riattiva' : 'Muta');
   const t = g.engine.target;
   const cal = t.id === CLICK_ID;
   const tr = g.tracks.find((x) => x.id === (t.id || g.wantId));
   text($('#st'), g.status === 'lost' ? 'Collegamento perso, riprovo…'
+    : g.engine.muted ? 'Cassa muta'
+    : g.weak ? 'Il Wi-Fi è debole, avvicinati al regista'
     : g.failed ? 'Questo telefono non riesce a riprodurre la musica'
     : g.progress != null && !g.live ? `Ricevo il brano: ${g.progress}%`
     : `Alla festa di ${g.hostName}`);

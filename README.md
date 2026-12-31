@@ -27,7 +27,7 @@ La stessa musica su casse Bluetooth di marche diverse: un telefono per ogni cass
    - **I miei brani**: file audio salvati sul telefono.
    - **Da un'app** (Android 10 o successivo): va in diretta ciò che suona Spotify, YouTube Music e simili. Alcune app bloccano la cattura. Per far suonare anche la cassa di chi trasmette, dopo l'avvio della diretta chiudi e riapri l'app di musica.
 
-Tieni l'app o la pagina aperta e lo schermo acceso. Se cambi cassa, rifai l'allineamento.
+**Schermo spento.** Sull'app Android la musica continua anche a schermo spento. Fa eccezione chi trasmette da Spotify: da Android 15 bloccare il telefono chiude la cattura, quindi va messo a faccia in giù o in tasca (lo schermo si spegne da solo). Su iPhone usa **Schermo nero**. Se cambi cassa, rifai l'allineamento.
 
 ## Come funziona
 
@@ -35,6 +35,8 @@ Tieni l'app o la pagina aperta e lo schermo acceso. Se cambi cassa, rifai l'alli
 - `SessionMuter.java`: zittisce l'app di musica sul telefono che trasmette, così Coro può risuonarla a tempo.
 - `src/lan.js`, `src/party.js`: rete, orologi, brani. Le feste create da iPhone o dal sito usano WebRTC e il server pubblico PeerJS.
 - `src/engine.js`: suona al momento giusto e corregge le derive.
+- `OpusEncoder.java`, `src/opus.js`: comprimono la diretta, dopo aver verificato che il risultato sia fedele.
+- `PartyService.java`: tiene viva la festa a schermo spento.
 - `src/field.js`: le onde animate. `src/main.js`: schermate.
 
 Per lavorarci dal computer: `npm install`, `npm run dev`. Per aprire i progetti nativi: `npm run sync`, poi `npx cap open android` o `npx cap open ios`.

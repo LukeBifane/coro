@@ -1,6 +1,7 @@
 package app.coro.festa;
 
 import android.annotation.SuppressLint;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -33,11 +34,14 @@ public class LiveAudioService extends Service {
 
     interface Listener {
         void onAudio(double n, double t0, byte[] pcm, int length);
+        void onPacket(long index, byte[] data);
         void onMuted(int count);
         void onStopped(String error);
     }
 
     static volatile Listener listener;
+
+    static volatile int lag = -1;
 
     private static final int RATE = 48000;
     private static final int CHUNK = RATE / 25 * 4; // 40 ms, stereo a 16 bit
@@ -47,7 +51,7 @@ public class LiveAudioService extends Service {
     private MediaProjection projection;
     private AudioRecord record;
     private volatile boolean running;
-    private PowerManager.WakeLock wake;
+    private PowerManager.WakeLock wake, pocket;
     private WifiManager.WifiLock wifi;
     private int savedVolume = -1;
     private String error;
@@ -85,6 +89,8 @@ public class LiveAudioService extends Service {
             new MediaProjection.Callback() {
                 @Override
                 public void onStop() {
+                    KeyguardManager k = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                    if (running && k.isKeyguardLocked()) error = "lock";
                     stopSelf();
                 }
             },
@@ -108,6 +114,7 @@ public class LiveAudioService extends Service {
             .setBufferSizeInBytes(CHUNK * 8)
             .setAudioPlaybackCaptureConfig(config)
             .build();
+        lag = -1;
         record.startRecording();
         running = true;
 
@@ -115,6 +122,12 @@ public class LiveAudioService extends Service {
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         wake = pm.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "coro:diretta");
         wake.acquire(8 * 60 * 60 * 1000L);
+        // Come durante una telefonata: in tasca o a faccia in giù lo schermo si
+        // spegne senza bloccare il telefono, e la cattura continua.
+        if (pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
+            pocket = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "coro:tasca");
+            pocket.acquire(8 * 60 * 60 * 1000L);
+        }
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "coro:diretta");
         wifi.acquire();
@@ -146,6 +159,18 @@ public class LiveAudioService extends Service {
         double[] births = new double[75];
         double n0 = 0, t0 = Double.NaN;
         int seen = 0;
+        final double[] birthOf0 = { 0 };
+        OpusEncoder opus = null;
+        try {
+            opus = new OpusEncoder((index, data) -> {
+                LanServer s = LanServer.current;
+                Listener l = listener;
+                if (lag >= 0) { if (s != null) s.live(index * OpusEncoder.FRAME - lag, birthOf0[0], 1, data, data.length); }
+                else if (l != null) l.onPacket(index, data);
+            });
+        } catch (Exception ignored) {
+            // Questo telefono non sa comprimere: resta l'audio originale.
+        }
         while (running) {
             int n = 0;
             while (running && n < CHUNK) {
@@ -168,11 +193,22 @@ public class LiveAudioService extends Service {
             t0 = Double.isNaN(t0) || Math.abs(birth - t0) > 80 ? birth : t0 + (birth - t0) * 0.02;
 
             LanServer s = LanServer.current;
-            if (s != null) s.live(n0, t0, buf, n);
+            birthOf0[0] = t0;
+            if (opus != null) {
+                try {
+                    for (int o = 0; o < n; o += OpusEncoder.FRAME * 4) opus.feed((long) (n0 + o / 4) / OpusEncoder.FRAME, buf, o);
+                } catch (RuntimeException e) {
+                    lag = -1;
+                    opus.close();
+                    opus = null;
+                }
+            }
+            if (s != null && lag < 0) s.live(n0, t0, 0, buf, n);
             Listener l = listener;
             if (l != null) l.onAudio(n0, t0, buf, n);
             n0 += frames;
         }
+        if (opus != null) opus.close();
         rec.release();
     }
 
@@ -214,6 +250,7 @@ public class LiveAudioService extends Service {
         }
         if (projection != null) projection.stop();
         if (wake != null && wake.isHeld()) wake.release();
+        if (pocket != null && pocket.isHeld()) pocket.release();
         if (wifi != null && wifi.isHeld()) wifi.release();
         if (sessions != null) unregisterReceiver(sessions);
         SessionMuter.end();

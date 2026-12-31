@@ -3,14 +3,15 @@
 // nero e muto in ciclo ottiene lo stesso effetto.
 import video from './veglia.mp4?inline';
 
+export const isIphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
 let lock = null;
 let el = null;
 
 // Da chiamare dentro un tocco.
 export function stayAwake() {
   if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { lock = l; }, () => {});
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (!ios) return;
+  if (!isIphone) return;
   if (!el) {
     el = document.createElement('video');
     Object.assign(el, { src: video, loop: true, playsInline: true });

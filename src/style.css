@@ -123,3 +123,9 @@ dialog h2 { font-size: 24px; }
 dialog b { color: var(--text); letter-spacing: .06em; }
 .home .stage { flex: 1 1 340px; }
 .here { display: flex; gap: 12px; align-items: center; font-weight: 600; color: var(--text); }
+
+.keys { display: flex; flex-wrap: wrap; gap: 10px; }
+.ghost[aria-pressed=true] { background: var(--text); color: var(--bg); box-shadow: none; }
+.dark { position: fixed; inset: 0; z-index: 99; width: 100%; height: 100%; background: #000; color: #8a6a70; display: grid; place-items: center; font-weight: 600; }
+.dark span { transition: opacity .6s; }
+.dark.off span { opacity: 0; }

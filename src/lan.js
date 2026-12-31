@@ -41,6 +41,9 @@ export function codeIp(code) {
 
 export const canHost = !!native;
 
+// Su Android tiene viva la festa anche a schermo spento.
+export const hold = (on) => { native?.hold({ on }).catch(() => {}); };
+
 function toBase64(buf) {
   const b = new Uint8Array(buf);
   let s = '';

@@ -105,11 +105,11 @@ class LanServer {
         for (Client c : clients.values()) c.put(f, false);
     }
 
-    /** Blocco di diretta: numero del primo campione, istante del campione 0, PCM. */
-    void live(double n, double t0, byte[] pcm, int length) {
+    /** Blocco di diretta: numero del primo campione, istante del campione 0, tipo (0 PCM, 1 Opus), dati. */
+    void live(double n, double t0, int type, byte[] data, int length) {
         if (clients.isEmpty()) return;
-        ByteBuffer b = ByteBuffer.allocate(16 + length).order(ByteOrder.LITTLE_ENDIAN);
-        b.putDouble(n).putDouble(t0).put(pcm, 0, length);
+        ByteBuffer b = ByteBuffer.allocate(20 + length).order(ByteOrder.LITTLE_ENDIAN);
+        b.putDouble(n).putDouble(t0).putInt(type).put(data, 0, length);
         byte[] f = frame(2, b.array());
         for (Client c : clients.values()) c.put(f, true);
     }
@@ -124,7 +124,7 @@ class LanServer {
     private void serve(Socket socket) {
         try (Socket s = socket) {
             s.setTcpNoDelay(true);
-            s.setSoTimeout(15000);
+            s.setSoTimeout(90000); // a schermo spento i telefoni si fanno sentire di rado
             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
             OutputStream out = new BufferedOutputStream(s.getOutputStream(), 32 * 1024);
             String[] req = line(in).split(" ");

@@ -29,6 +29,8 @@
             </intent-filter>
         </receiver>
 
+        <service android:name=".PartyService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+
         <service
             android:name=".LiveAudioService"
             android:exported="false"
@@ -53,6 +55,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 

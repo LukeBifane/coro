@@ -1,6 +1,8 @@
 package app.coro.festa;
 
+import android.content.Intent;
 import android.util.Base64;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -48,6 +50,15 @@ public class LanPlugin extends Plugin implements LanServer.Host {
         JSObject r = new JSObject();
         r.put("ip", ip);
         call.resolve(r);
+    }
+
+    // Tiene sveglia l'app per tutta la festa, anche a schermo spento.
+    @PluginMethod
+    public void hold(PluginCall call) {
+        Intent i = new Intent(getContext(), PartyService.class);
+        if (call.getBoolean("on", false)) ContextCompat.startForegroundService(getContext(), i);
+        else getContext().stopService(i);
+        call.resolve();
     }
 
     @PluginMethod
@@ -118,6 +129,7 @@ public class LanPlugin extends Plugin implements LanServer.Host {
 
     @Override
     protected void handleOnDestroy() {
+        getContext().stopService(new Intent(getContext(), PartyService.class));
         if (server != null) server.stop();
         server = null;
     }

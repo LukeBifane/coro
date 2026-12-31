@@ -112,6 +112,14 @@ public class LiveAudioPlugin extends Plugin implements LiveAudioService.Listener
         call.resolve();
     }
 
+    // La pagina ha verificato la versione compressa: lag è il suo ritardo in campioni.
+    // Con lag negativo si torna all'audio non compresso.
+    @PluginMethod
+    public void compress(PluginCall call) {
+        LiveAudioService.lag = call.getInt("lag", -1);
+        call.resolve();
+    }
+
     @PluginMethod
     public void stop(PluginCall call) {
         getContext().stopService(new Intent(getContext(), LiveAudioService.class));
@@ -125,6 +133,14 @@ public class LiveAudioPlugin extends Plugin implements LiveAudioService.Listener
         o.put("t0", t0);
         o.put("d", Base64.encodeToString(pcm, 0, length, Base64.NO_WRAP));
         notifyListeners("audio", o);
+    }
+
+    @Override
+    public void onPacket(long index, byte[] data) {
+        JSObject o = new JSObject();
+        o.put("i", index);
+        o.put("d", Base64.encodeToString(data, Base64.NO_WRAP));
+        notifyListeners("packet", o);
     }
 
     @Override
