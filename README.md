@@ -21,7 +21,7 @@ La stessa musica su casse Bluetooth di marche diverse: un telefono per ogni cass
 ## Fare la festa
 
 1. Collega ogni telefono alla sua cassa dal Bluetooth, e tutti i telefoni allo stesso Wi-Fi.
-2. Uno tocca **Crea la festa**, gli altri scrivono il codice e toccano **Entra**.
+2. Uno tocca **Crea la festa** e poi **Invita**: gli altri inquadrano il QR ed entrano dal browser, oppure scrivono il codice nell'app.
 3. Chi ha creato la festa tocca **Allinea**. Se una cassa è in ritardo, la tocca e sceglie **Prima** finché si sente un colpo solo.
 4. Tocca **Fine** e scegli la musica:
    - **I miei brani**: file audio salvati sul telefono. Suonano anche sulla cassa di chi ha creato la festa.

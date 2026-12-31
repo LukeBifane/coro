@@ -12,9 +12,11 @@
     "@capacitor/android": "^8.7.2",
     "@capacitor/core": "^8.7.2",
     "@capacitor/ios": "^8.7.2",
+    "@capacitor/share": "^8.0.4",
     "@fontsource-variable/hanken-grotesk": "^6.0.2",
     "@fontsource-variable/unbounded": "^6.0.2",
-    "peerjs": "^1.5.5"
+    "peerjs": "^1.5.5",
+    "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.7.2",

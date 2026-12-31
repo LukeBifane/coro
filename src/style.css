@@ -112,3 +112,8 @@ dialog h2 { font-size: 24px; }
 .guest .panel { flex: none; }
 .wake { position: fixed; z-index: 9; inset: calc(var(--st) + 10px) 16px auto; background: var(--bad); color: var(--bg); border-radius: 24px; font-weight: 700; min-height: 56px; }
 @media (prefers-reduced-motion: reduce) { dialog[open] { animation: none; } }
+
+.joinbig { display: grid; gap: 20px; }
+.qr { background: #fff; border-radius: 20px; padding: 18px; width: min(66vw, 250px); justify-self: center; }
+.qr svg { display: block; width: 100%; height: auto; }
+dialog b { color: var(--text); letter-spacing: .06em; }

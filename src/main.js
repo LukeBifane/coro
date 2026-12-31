@@ -5,6 +5,13 @@ import { Host, Guest, CODE_LEN } from './party.js';
 import { CLICK_ID } from './engine.js';
 import { liveApps, openApp } from './live.js';
 import { Field, HUES } from './field.js';
+import qrcode from 'qrcode-generator';
+import { Share } from '@capacitor/share';
+import { Capacitor } from '@capacitor/core';
+
+// Chi non ha l'app entra da qui: il codice della festa viaggia dopo il #.
+const SITE = Capacitor.isNativePlatform() ? 'https://lukebifane.github.io/coro/' : location.origin + location.pathname;
+const invited = () => (/^#([A-Z2-9]{6})$/i.exec(location.hash)?.[1] || '').toUpperCase();
 
 const app = document.getElementById('app');
 const picker = document.getElementById('files');
@@ -48,18 +55,19 @@ function home(error = '') {
   party = null;
   wake?.release?.().catch(() => {});
   app.className = 'home';
+  const inv = invited();
   app.innerHTML = `
     <header class="stage"><canvas aria-hidden="true"></canvas><h1>Coro</h1><p class="tag">Casse di marche diverse, una sola musica.</p></header>
     <div class="stack">
       <label class="field"><span>Nome della cassa collegata a questo telefono</span>
         <input id="name" maxlength="24" placeholder="Per esempio JBL" autocomplete="off"></label>
       <p class="error" role="alert"></p>
-      <button class="go" id="create">Crea la festa</button>
+      <button class="go" id="create" ${inv ? 'hidden' : ''}>Crea la festa</button>
     </div>
     <form class="last" id="join">
-      <div class="row"><label class="field" style="flex:1"><span>Hai un codice?</span>
+      <div class="${inv ? 'joinbig' : 'row'}"><label class="field" style="flex:1"><span>${inv ? 'Codice della festa' : 'Hai un codice?'}</span>
         <input id="code" maxlength="${CODE_LEN}" placeholder="------" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
-      <button class="ghost" type="submit">Entra</button></div>
+      <button class="${inv ? 'go' : 'ghost'}" type="submit">${inv ? 'Entra nella festa' : 'Entra'}</button></div>
     </form>`;
   const cv = $('canvas');
   new Field(cv, () => {
@@ -67,6 +75,7 @@ function home(error = '') {
     return [[0.2, 0.36, 20], [0.52, 0.26, 40], [0.84, 0.46, 27]].map(([x, y, r], i) => ({ x: x * w, y: y * h, r, hue: hue(i), on: true }));
   }, () => 0.18 + 0.14 * Math.sin(performance.now() / 420) ** 2);
   $('#name').value = store.get('name', '');
+  $('#code').value = inv;
   $('.error').textContent = error;
   const start = async (label, make) => {
     const name = $('#name').value.trim() || 'Cassa';
@@ -98,6 +107,7 @@ function home(error = '') {
       const g = new Guest(name, s, () => party === g && drawGuest());
       await g.open(code);
       party = g;
+      if (inv) history.replaceState(null, '', location.pathname);
       guestView();
     });
   };
@@ -143,7 +153,7 @@ function hostView() {
       <div class="top row between"><div><span class="small" id="codelabel">Codice della festa</span><br><button class="code" id="partycode" aria-label="Copia il codice"></button></div>
         <button class="ghost" id="leave">Chiudi</button></div>
       <div id="spots"></div>
-      <div class="foot row between"><p id="hint" aria-live="polite"></p><button class="ghost" id="cal" aria-pressed="false">Allinea</button></div>
+      <div class="foot row between"><p id="hint" aria-live="polite"></p><button class="ghost" id="cal" aria-pressed="false">Allinea</button><button class="ghost" id="invite">Invita</button></div>
     </header>
     <div class="tabs" role="tablist" ${live.supported ? '' : 'hidden'}>
       <button role="tab" data-tab="app">Da un’app</button><button role="tab" data-tab="mine">I miei brani</button></div>
@@ -181,6 +191,7 @@ function hostView() {
   };
   $('#leave').onclick = () => { if (confirm('Chiudere la festa? La musica si ferma su tutte le casse.')) { party.close(); home(); } };
   $('#wake').onclick = async () => { await party.engine.unlock(); drawHost(); };
+  $('#invite').onclick = openInvite;
   $('#cal').onclick = () => party.calibrate(!party.calibrating);
   app.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab; drawHost(); }));
   $('#golive').onclick = async (e) => {
@@ -275,6 +286,32 @@ function openSheet(id) {
   sheet.showModal();
 }
 
+function openInvite() {
+  const sheet = $('#sheet'), link = `${SITE}#${party.code}`;
+  sheet.dataset.id = 'invite';
+  sheet.setAttribute('aria-label', 'Invita');
+  const qr = qrcode(0, 'M');
+  qr.addData(link);
+  qr.make();
+  const box = html(`<div class="stack"><div class="row between"><h2>Inquadra per entrare</h2><button class="ghost">Fatto</button></div>
+    <div class="qr" role="img" aria-label="QR della festa">${qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true })}</div>
+    <p>Si apre nel browser, anche su iPhone: non serve installare niente. Codice: <b></b></p>
+    <button class="go">Condividi il link</button></div>`);
+  box.querySelector('b').textContent = party.code;
+  const [done, share] = box.querySelectorAll('button');
+  done.onclick = () => sheet.close();
+  share.onclick = async () => {
+    try { await Share.share({ title: 'Coro', text: 'Entra nella festa con la tua cassa', url: link }); }
+    catch (e) {
+      if (/cancel|abort/i.test(`${e?.name} ${e?.message}`)) return;
+      try { await navigator.clipboard.writeText(link); share.textContent = 'Link copiato'; } catch { share.textContent = link; }
+    }
+  };
+  sheet.replaceChildren(box);
+  sheet.onclick = (e) => { if (e.target === sheet) sheet.close(); };
+  sheet.showModal();
+}
+
 function drawHost() {
   const h = party;
   if (!$('#spots')) return;
@@ -285,7 +322,7 @@ function drawHost() {
   $('#cal').hidden = !!h.live || !h.guests.size;
   text($('#cal'), cal ? 'Fine' : 'Allinea');
   text($('#hint'), cal ? 'Una cassa è in ritardo? Toccala e scegli Prima.'
-    : !h.guests.size ? 'Sugli altri telefoni apri Coro e scrivi il codice.'
+    : !h.guests.size ? 'Tocca Invita: gli altri inquadrano il QR ed entrano.'
     : h.live ? '' : 'Tocca una cassa per regolarla.');
 
   const box = $('#spots'), pos = places(ds.length), r = ds.length < 3 ? 32 : ds.length === 3 ? 28 : 22;
@@ -308,7 +345,7 @@ function drawHost() {
   const sheet = $('#sheet');
   if (sheet.open) {
     const d = ds.find((x) => x.id === sheet.dataset.id);
-    if (d) sheet.time.put(d.offset); else sheet.close();
+    if (d) sheet.time.put(d.offset); else if (sheet.dataset.id !== 'invite') sheet.close();
   }
 
   app.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
@@ -400,5 +437,6 @@ function drawGuest() {
   text($('#now'), g.live ? 'In diretta' : cal ? 'Allineamento in corso' : t.id && tr ? tr.name : 'In attesa della musica');
 }
 
+addEventListener('hashchange', () => { if (!party && invited()) home(); });
 home();
 if (import.meta.env.VITE_TEST) window.__coro = () => party;
