@@ -2,6 +2,8 @@ import '@fontsource-variable/unbounded';
 import '@fontsource-variable/hanken-grotesk';
 import './style.css';
 import { Host, Guest, CODE_LEN } from './party.js';
+import { PORT, codeIp } from './lan.js';
+import { letSleep, stayAwake } from './awake.js';
 import { CLICK_ID } from './engine.js';
 import { liveApps, openApp } from './live.js';
 import { Field, HUES } from './field.js';
@@ -18,7 +20,6 @@ const picker = document.getElementById('files');
 const $ = (s) => app.querySelector(s);
 let party = null;
 let ticker = null;
-let wake = null;
 let live = { supported: false, apps: [] };
 liveApps().then((l) => { live = l; });
 
@@ -29,18 +30,17 @@ const store = {
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const text = (el, s) => { if (el && el.textContent !== s) el.textContent = s; };
 
-// Nell'app lo schermo acceso è gestito dalla parte nativa; questo serve sul web.
-async function keepAwake() {
-  try { wake = await navigator.wakeLock?.request('screen'); } catch {}
-}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !party) return;
-  keepAwake();
+  stayAwake();
   party.engine.unlock().catch(() => {});
 });
 
 function explain(e) {
   const type = e?.type || e?.message;
+  if (type === 'noip') return 'Collega questo telefono al Wi-Fi, oppure accendi il suo hotspot e fai collegare gli altri a quello.';
+  if (type === 'port') return 'C’è già una festa aperta su questo telefono. Chiudi del tutto Coro e riaprilo.';
+  if (type === 'unreachable-lan') return 'Non raggiungo la festa. Controlla il codice e che questo telefono sia sullo stesso Wi-Fi di chi l’ha creata. Se non basta, chi l’ha creata può accendere l’hotspot e rifarla.';
   if (type === 'peer-unavailable') return 'Non trovo nessuna festa con questo codice. Controlla che sia giusto e che la festa sia ancora aperta.';
   if (type === 'unreachable') return 'Ho trovato la festa ma non riesco a collegarmi. Mettete i telefoni sullo stesso Wi-Fi e riprovate.';
   if (type === 'network' || type === 'server-error' || type === 'socket-error') return 'Manca la connessione a internet: serve per far trovare i telefoni tra loro.';
@@ -53,7 +53,7 @@ const html = (s) => { const t = document.createElement('template'); t.innerHTML 
 function home(error = '') {
   clearInterval(ticker);
   party = null;
-  wake?.release?.().catch(() => {});
+  letSleep();
   app.className = 'home';
   const inv = invited();
   app.innerHTML = `
@@ -72,12 +72,13 @@ function home(error = '') {
   const cv = $('canvas');
   new Field(cv, () => {
     const w = cv.clientWidth, h = cv.clientHeight;
-    return [[0.2, 0.36, 20], [0.52, 0.26, 40], [0.84, 0.46, 27]].map(([x, y, r], i) => ({ x: x * w, y: y * h, r, hue: hue(i), on: true }));
-  }, () => 0.18 + 0.14 * Math.sin(performance.now() / 420) ** 2);
+    return [[0.2, 0.42, 24], [0.56, 0.26, 46], [0.86, 0.52, 30]].map(([x, y, r], i) => ({ x: x * w, y: y * h, r, hue: hue(i), on: true }));
+  }, () => { const b = (performance.now() / 520) % 1; return 0.22 + 0.4 * Math.exp(-b * 6); });
   $('#name').value = store.get('name', '');
   $('#code').value = inv;
   $('.error').textContent = error;
   const start = async (label, make) => {
+    stayAwake(); // dentro il tocco, altrimenti l'iPhone lo rifiuta
     const name = $('#name').value.trim() || 'Cassa';
     store.set('name', name);
     const btns = [...app.querySelectorAll('button')];
@@ -85,7 +86,7 @@ function home(error = '') {
     $('.error').textContent = '';
     const old = label.textContent;
     label.textContent = 'Mi collego…';
-    try { await make(name, { offset: Number(store.get('offset', 0)) || 0 }); keepAwake(); }
+    try { await make(name, { offset: Number(store.get('offset', 0)) || 0 }); }
     catch (e) {
       party = null;
       btns.forEach((b) => (b.disabled = false));
@@ -103,6 +104,13 @@ function home(error = '') {
     e.preventDefault();
     const code = $('#code').value.trim().toUpperCase();
     if (code.length !== CODE_LEN) { $('.error').textContent = `Il codice ha ${CODE_LEN} caratteri.`; return; }
+    // Dal sito (https) il browser non può parlare con il Wi-Fi: apro la pagina
+    // servita direttamente dal telefono che ha creato la festa.
+    const ip = codeIp(code);
+    if (ip && location.protocol === 'https:' && !Capacitor.isNativePlatform()) {
+      location.href = `http://${ip}:${PORT}/#${code}`;
+      return;
+    }
     start($('#join button'), async (name, s) => {
       const g = new Guest(name, s, () => party === g && drawGuest());
       await g.open(code);
@@ -135,7 +143,7 @@ const devices = (h) => [
 ];
 
 function status(h, d) {
-  if (d.me) return h.live ? 'regista, muto' : 'questo telefono';
+  if (d.me) return h.live && !h.live.here ? 'muto per ora' : 'questo telefono';
   if (d.blocked) return 'da riattivare';
   if (d.failed) return 'non legge il brano';
   if (d.progress != null && !h.live) return `riceve ${d.progress}%`;
@@ -161,9 +169,10 @@ function hostView() {
       <div id="off" class="stack"><h2>Spotify, YouTube Music e altre</h2>
         <p>Quello che suona su questo telefono va in diretta su tutte le casse. Android ti chiederà di condividere lo schermo: Coro usa solo l’audio.</p>
         <button class="go" id="golive">Vai in diretta</button>
-        <p class="small">Durante la diretta questo telefono fa da regista e resta muto: collega ogni cassa a un altro telefono.</p></div>
+</div>
       <div id="on" class="stack" hidden><div class="live"><i></i><h2>Sei in diretta</h2></div>
         <p id="livehint" aria-live="polite"></p>
+        <p id="here" class="here" aria-live="polite"></p>
         <div class="apps" id="apps"></div>
         <button class="go" id="endlive">Ferma la diretta</button></div>
       <p class="error" data-err role="alert"></p>
@@ -219,9 +228,9 @@ function hostView() {
   new Field(cv, () => {
     const h = party;
     if (!h?.guests) return [];
-    const ds = devices(h), w = cv.clientWidth, ht = cv.clientHeight, r = ds.length < 3 ? 32 : ds.length === 3 ? 28 : 22;
+    const ds = devices(h), w = cv.clientWidth, ht = cv.clientHeight, r = ds.length < 3 ? 40 : ds.length === 3 ? 34 : 25;
     const on = !!h.live || h.engine.target.playing;
-    return places(ds.length).map(([x, y], i) => ({ x: x * w, y: y * ht, r, hue: hue(ds[i].hue), on: on && !(ds[i].me && h.live) }));
+    return places(ds.length).map(([x, y], i) => ({ x: x * w, y: y * ht, r, hue: hue(ds[i].hue), on: on && !(ds[i].me && h.live && !h.live.here) }));
   }, () => party?.level?.() ?? 0);
   drawHost();
   ticker = setInterval(drawTime, 250);
@@ -287,7 +296,7 @@ function openSheet(id) {
 }
 
 function openInvite() {
-  const sheet = $('#sheet'), link = `${SITE}#${party.code}`;
+  const sheet = $('#sheet'), link = party.link || `${SITE}#${party.code}`;
   sheet.dataset.id = 'invite';
   sheet.setAttribute('aria-label', 'Invita');
   const qr = qrcode(0, 'M');
@@ -295,7 +304,7 @@ function openInvite() {
   qr.make();
   const box = html(`<div class="stack"><div class="row between"><h2>Inquadra per entrare</h2><button class="ghost">Fatto</button></div>
     <div class="qr" role="img" aria-label="QR della festa">${qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true })}</div>
-    <p>Si apre nel browser, anche su iPhone: non serve installare niente. Codice: <b></b></p>
+    <p>${party.link ? 'Prima collegatevi allo stesso Wi-Fi di questo telefono. ' : ''}Si apre nel browser, anche su iPhone, senza installare niente. Codice: <b></b></p>
     <button class="go">Condividi il link</button></div>`);
   box.querySelector('b').textContent = party.code;
   const [done, share] = box.querySelectorAll('button');
@@ -325,7 +334,7 @@ function drawHost() {
     : !h.guests.size ? 'Tocca Invita: gli altri inquadrano il QR ed entrano.'
     : h.live ? '' : 'Tocca una cassa per regolarla.');
 
-  const box = $('#spots'), pos = places(ds.length), r = ds.length < 3 ? 32 : ds.length === 3 ? 28 : 22;
+  const box = $('#spots'), pos = places(ds.length), r = ds.length < 3 ? 40 : ds.length === 3 ? 34 : 25;
   for (const b of [...box.children]) if (!ds.some((d) => d.id === b.dataset.id)) b.remove();
   ds.forEach((d, i) => {
     let b = [...box.children].find((x) => x.dataset.id === d.id);
@@ -396,6 +405,8 @@ function drawTime() {
     text($('#livehint'), party.liveSilent
       ? 'Non sento musica. Premi play nella tua app. Se sta già suonando, quell’app non permette la diretta (per esempio SoundCloud).'
       : 'Fai partire la musica nella tua app: arriva alle casse dopo circa un secondo.');
+    text($('#here'), party.live.here ? 'Suona anche la cassa di questo telefono.'
+      : 'Per far suonare anche la cassa di questo telefono, chiudi del tutto l’app di musica e riaprila adesso.');
   }
 }
 
@@ -406,16 +417,29 @@ function guestView() {
     <button class="wake" id="wake" hidden>Audio in pausa. Tocca per riattivarlo</button>
     <header class="stage"><canvas aria-hidden="true"></canvas>
       <div class="top row between"><h2 class="cut" id="who"></h2><button class="ghost" id="leave">Esci</button></div>
-      <div class="now"><p id="st" aria-live="polite"></p><strong id="now"></strong></div></header>
-    <section class="panel stack" id="tune"><p class="small">Tieni Coro aperto e lo schermo acceso, altrimenti la musica può fermarsi.</p></section>`;
+      <div class="now"><p id="st" aria-live="polite"></p><strong id="now"></strong>
+        <div class="row"><p>Tieni questa pagina aperta e lo schermo acceso.</p><button class="ghost" id="tune">Regola</button></div></div></header>
+    <dialog id="sheet"></dialog>`;
   $('#leave').onclick = () => { party.close(); home(); };
-  $('#wake').onclick = async () => { await party.engine.unlock(); drawGuest(); };
-  const [time, btns] = timing(party.engine.offsetMs, (v) => { party.setOffset(v); store.set('offset', v); });
-  $('#tune').prepend(time, btns);
-  party.onoffset = (v) => { time.put(v); store.set('offset', v); };
+  $('#wake').onclick = async () => { stayAwake(); await party.engine.unlock(); drawGuest(); };
+  let time = null;
+  $('#tune').onclick = () => {
+    const sheet = $('#sheet');
+    const top = html('<div class="row between"><h2 class="cut"></h2><button class="ghost">Fatto</button></div>');
+    top.children[0].textContent = party.name;
+    top.children[1].onclick = () => sheet.close();
+    const parts = timing(party.engine.offsetMs, (v) => { party.setOffset(v); store.set('offset', v); });
+    time = parts[0];
+    const box = html('<div class="stack"></div>');
+    box.append(top, ...parts, html('<p class="small">Se senti questa cassa in ritardo rispetto alle altre, tocca Prima. Se è in anticipo, tocca Dopo.</p>'));
+    sheet.replaceChildren(box);
+    sheet.onclick = (e) => { if (e.target === sheet) sheet.close(); };
+    sheet.showModal();
+  };
+  party.onoffset = (v) => { time?.put(v); store.set('offset', v); };
   const cv = $('canvas');
   new Field(cv, () => [{
-    x: cv.clientWidth / 2, y: cv.clientHeight * 0.44, r: 58, hue: hue(party?.hue ?? 1),
+    x: cv.clientWidth / 2, y: cv.clientHeight * 0.36, r: Math.min(96, cv.clientWidth * 0.22), hue: hue(party?.hue ?? 1),
     on: !!party?.live || !!party?.engine.target.playing,
   }], () => party?.level?.() ?? 0);
   drawGuest();

@@ -119,10 +119,19 @@ public class LiveAudioPlugin extends Plugin implements LiveAudioService.Listener
     }
 
     @Override
-    public void onAudio(byte[] pcm, int length) {
+    public void onAudio(double n, double t0, byte[] pcm, int length) {
         JSObject o = new JSObject();
+        o.put("n", n);
+        o.put("t0", t0);
         o.put("d", Base64.encodeToString(pcm, 0, length, Base64.NO_WRAP));
         notifyListeners("audio", o);
+    }
+
+    @Override
+    public void onMuted(int count) {
+        JSObject o = new JSObject();
+        o.put("count", count);
+        notifyListeners("muted", o);
     }
 
     @Override

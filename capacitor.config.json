@@ -2,10 +2,14 @@
   "appId": "app.coro.festa",
   "appName": "Coro",
   "webDir": "dist",
-  "backgroundColor": "#07282c",
+  "backgroundColor": "#23040f",
   "plugins": {
     "SystemBars": {
       "style": "DARK"
     }
+  },
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
   }
 }

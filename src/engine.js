@@ -13,51 +13,61 @@ export const CLICK_ID = 'click';
 export const LIVE_RATE = 48000;
 const LIVE_DELAY = 1100; // ms
 
-const LIVE_WORKLET = `
-const SIZE = ${LIVE_RATE * 4};
-registerProcessor('diretta', class extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.buf = new Float32Array(SIZE * 2);
+// Lettore della diretta. Gira nell'AudioWorklet o, dove manca (iPhone su pagine
+// http del Wi-Fi), in uno ScriptProcessor. Dentro non usa nulla di esterno.
+class Player {
+  constructor(rate, hard, soft, max) {
+    Object.assign(this, { rate, hard, soft, max, size: rate * 4 });
+    this.buf = new Float32Array(this.size * 2);
     this.start = this.end = 0;
-    this.pos = null; this.rate = 1; this.gain = 0; this.errs = [];
-    this.port.onmessage = ({ data }) => data.pcm ? this.push(data.n, data.pcm) : this.aim(data);
+    this.pos = null; this.speed = 1; this.gain = 0; this.errs = []; this.goal = null;
   }
   push(n, pcm) {
     if (n !== this.end) this.start = n; // buco: riparto da qui
     const len = pcm.length / 2;
     for (let i = 0; i < len; i++) {
-      const k = ((n + i) % SIZE) * 2;
+      const k = ((n + i) % this.size) * 2;
       this.buf[k] = pcm[i * 2] / 32768; this.buf[k + 1] = pcm[i * 2 + 1] / 32768;
     }
     this.end = n + len;
-    this.start = Math.max(this.start, this.end - SIZE);
+    this.start = Math.max(this.start, this.end - this.size);
   }
-  aim({ n, at, jump }) {
-    const want = n + (currentTime - at) * ${LIVE_RATE};
-    if (this.pos === null || jump) { this.pos = want; this.rate = 1; this.errs = []; this.gain = 0; return; }
+  steer(time) {
+    const { n, at, jump } = this.goal;
+    this.goal = null;
+    const want = n + (time - at) * this.rate;
+    if (this.pos === null || jump) { this.pos = want; this.speed = 1; this.errs = []; this.gain = 0; return; }
     this.errs.push(want - this.pos);
     if (this.errs.length < 5) return;
     const err = this.errs.sort((a, b) => a - b)[2];
     this.errs = [];
-    if (Math.abs(err) > ${LIVE_RATE} * ${HARD_ERR}) { this.pos += err; this.rate = 1; this.gain = 0; }
-    else this.rate = Math.abs(err) < ${LIVE_RATE} * ${SOFT_ERR} ? 1 : 1 + Math.max(-${MAX_RATE}, Math.min(${MAX_RATE}, err / ${LIVE_RATE} / 4));
+    if (Math.abs(err) > this.rate * this.hard) { this.pos += err; this.speed = 1; this.gain = 0; }
+    else this.speed = Math.abs(err) < this.rate * this.soft ? 1 : 1 + Math.max(-this.max, Math.min(this.max, err / this.rate / 4));
   }
-  process(_, [[l, r]]) {
-    if (this.pos === null) return true;
-    const step = (this.rate * ${LIVE_RATE}) / sampleRate;
+  fill(l, r, time, outRate) {
+    if (this.goal) this.steer(time);
+    if (this.pos === null) { l.fill(0); r.fill(0); return; }
+    const step = (this.speed * this.rate) / outRate, size = this.size, buf = this.buf;
     for (let i = 0; i < l.length; i++, this.pos += step) {
-      const a = Math.floor(this.pos), f = this.pos - a;
-      const left = this.end - a - 2;
-      if (a < this.start || left < 0) { this.gain = 0; continue; }
+      const a = Math.floor(this.pos), f = this.pos - a, left = this.end - a - 2;
+      if (a < this.start || left < 0) { this.gain = 0; l[i] = r[i] = 0; continue; }
       // Sfumo in entrata, e in uscita se i dati stanno per finire: niente schiocchi.
       this.gain = Math.min(1, this.gain + 0.004, left / 128);
-      const x = (a % SIZE) * 2, y = ((a + 1) % SIZE) * 2;
-      l[i] = (this.buf[x] + (this.buf[y] - this.buf[x]) * f) * this.gain;
-      if (r) r[i] = (this.buf[x + 1] + (this.buf[y + 1] - this.buf[x + 1]) * f) * this.gain;
+      const x = (a % size) * 2, y = ((a + 1) % size) * 2;
+      l[i] = (buf[x] + (buf[y] - buf[x]) * f) * this.gain;
+      r[i] = (buf[x + 1] + (buf[y + 1] - buf[x + 1]) * f) * this.gain;
     }
-    return true;
   }
+}
+const PLAYER_ARGS = [LIVE_RATE, HARD_ERR, SOFT_ERR, MAX_RATE];
+const LIVE_WORKLET = `const Player = ${Player.toString()};
+registerProcessor('diretta', class extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.p = new Player(${PLAYER_ARGS});
+    this.port.onmessage = ({ data }) => { if (data.pcm) this.p.push(data.n, data.pcm); else this.p.goal = data; };
+  }
+  process(_, [[l, r]]) { this.p.fill(l, r || l, currentTime, sampleRate); return true; }
 });`;
 
 export class Engine {
@@ -102,7 +112,7 @@ export class Engine {
     const wanted = (this.wantedId = id);
     const buf = id === CLICK_ID
       ? this.makeClick()
-      : await this.ctx.decodeAudioData(await blob.arrayBuffer());
+      : await this.decode(await blob.arrayBuffer());
     // Nel frattempo potrebbe essere stato scelto un altro brano.
     if (this.wantedId !== wanted) return null;
     this.stop();
@@ -110,6 +120,11 @@ export class Engine {
     this.bufferId = id;
     this.apply();
     return buf.duration;
+  }
+
+  // Con le funzioni di ritorno, perché i Safari più vecchi non danno una promessa.
+  decode(data) {
+    return new Promise((ok, no) => this.ctx.decodeAudioData(data, ok, no)?.catch?.(no));
   }
 
   setTarget(t) {
@@ -136,13 +151,26 @@ export class Engine {
     if (this.live) return;
     const live = (this.live = { t0: null, node: null });
     this.stop();
-    if (!this.workletReady) {
-      const url = URL.createObjectURL(new Blob([LIVE_WORKLET], { type: 'text/javascript' }));
-      this.workletReady = this.ctx.audioWorklet.addModule(url);
+    if (this.ctx.audioWorklet) {
+      if (!this.workletReady) {
+        const url = URL.createObjectURL(new Blob([LIVE_WORKLET], { type: 'text/javascript' }));
+        this.workletReady = this.ctx.audioWorklet.addModule(url);
+      }
+      await this.workletReady;
+      if (this.live !== live) return;
+      live.node = new AudioWorkletNode(this.ctx, 'diretta', { numberOfInputs: 0, outputChannelCount: [2] });
+      live.push = (n, pcm) => live.node.port.postMessage({ n, pcm }, [pcm.buffer]);
+      live.aim = (goal) => live.node.port.postMessage(goal);
+    } else {
+      const player = new Player(...PLAYER_ARGS);
+      live.node = this.ctx.createScriptProcessor(2048, 1, 2);
+      live.node.onaudioprocess = (e) => {
+        const o = e.outputBuffer;
+        player.fill(o.getChannelData(0), o.getChannelData(1), e.playbackTime || this.ctx.currentTime, o.sampleRate);
+      };
+      live.push = (n, pcm) => player.push(n, pcm);
+      live.aim = (goal) => { player.goal = goal; };
     }
-    await this.workletReady;
-    if (this.live !== live) return;
-    live.node = new AudioWorkletNode(this.ctx, 'diretta', { numberOfInputs: 0, outputChannelCount: [2] });
     live.node.connect(this.master);
   }
 
@@ -152,7 +180,7 @@ export class Engine {
     if (!live?.node) return;
     const first = live.t0 === null || Math.abs(live.t0 - t0) > 500;
     live.t0 = t0;
-    live.node.port.postMessage({ n, pcm }, [pcm.buffer]);
+    live.push(n, pcm);
     if (first) this.aimLive(true);
   }
 
@@ -161,11 +189,12 @@ export class Engine {
     if (!live?.node || live.t0 === null || this.blocked) return;
     const out = Math.min(this.ctx.outputLatency || 0, 0.4);
     const n = ((this.clock() - live.t0 - LIVE_DELAY + this.offsetMs) / 1000 + out) * LIVE_RATE;
-    live.node.port.postMessage({ n, at: this.ctx.currentTime, jump });
+    live.aim({ n, at: this.ctx.currentTime, jump });
   }
 
   stopLive() {
-    this.live?.node?.disconnect();
+    const node = this.live?.node;
+    if (node) { node.onaudioprocess = null; node.disconnect(); }
     this.live = null;
   }
 

@@ -21,10 +21,12 @@ export async function liveApps() {
 
 export const openApp = (id) => native.openApp({ id });
 
-// Avvia la cattura. onaudio riceve blocchi PCM stereo a 16 bit, 48 kHz.
-export async function startCapture(onaudio, onstopped) {
+// Avvia la cattura. onaudio riceve blocchi PCM stereo a 16 bit, 48 kHz, con il
+// numero del primo campione e l'istante di nascita del campione 0.
+export async function startCapture(onaudio, onmuted, onstopped) {
   const subs = await Promise.all([
-    native.addListener('audio', (e) => onaudio(decode(e.d))),
+    native.addListener('audio', (e) => onaudio(e.n, e.t0, decode(e.d))),
+    native.addListener('muted', (e) => onmuted(e.count)),
     native.addListener('stopped', (e) => { off(); onstopped(e.error); }),
   ]);
   const off = () => subs.forEach((s) => s.remove());

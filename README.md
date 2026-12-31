@@ -20,23 +20,21 @@ La stessa musica su casse Bluetooth di marche diverse: un telefono per ogni cass
 
 ## Fare la festa
 
-1. Collega ogni telefono alla sua cassa dal Bluetooth, e tutti i telefoni allo stesso Wi-Fi.
-2. Uno tocca **Crea la festa** e poi **Invita**: gli altri inquadrano il QR ed entrano dal browser, oppure scrivono il codice nell'app.
-3. Chi ha creato la festa tocca **Allinea**. Se una cassa è in ritardo, la tocca e sceglie **Prima** finché si sente un colpo solo.
+1. Collega ogni telefono alla sua cassa dal Bluetooth, e tutti i telefoni allo stesso Wi-Fi. Se il Wi-Fi blocca i collegamenti tra telefoni, chi crea la festa accende l'hotspot e gli altri si collegano a quello.
+2. Un telefono Android tocca **Crea la festa** e poi **Invita**. Gli altri inquadrano il QR ed entrano dal browser, oppure scrivono il codice nell'app o sul sito.
+3. Tocca **Allinea**. Se una cassa è in ritardo, toccala e scegli **Prima** finché si sente un colpo solo.
 4. Tocca **Fine** e scegli la musica:
-   - **I miei brani**: file audio salvati sul telefono. Suonano anche sulla cassa di chi ha creato la festa.
-   - **Da un'app** (solo Android 10 o successivo): va in diretta ciò che suona Spotify, YouTube Music e simili. Il telefono che trasmette resta muto, quindi ogni cassa va collegata a un altro telefono. Alcune app, come SoundCloud, bloccano la cattura.
+   - **I miei brani**: file audio salvati sul telefono.
+   - **Da un'app** (Android 10 o successivo): va in diretta ciò che suona Spotify, YouTube Music e simili. Alcune app bloccano la cattura. Per far suonare anche la cassa di chi trasmette, dopo l'avvio della diretta chiudi e riapri l'app di musica.
 
-Tieni l'app aperta e lo schermo acceso. Se cambi cassa, rifai l'allineamento.
+Tieni l'app o la pagina aperta e lo schermo acceso. Se cambi cassa, rifai l'allineamento.
 
 ## Come funziona
 
-- `src/engine.js`: suona il brano al momento giusto e corregge le derive.
-- `src/party.js`: collega i telefoni, confronta gli orologi, invia i brani.
-- `src/live.js` e `android/.../LiveAudio*.java`: diretta da altre app.
-- `src/field.js`: onde animate.
-- `src/main.js`: schermate.
-
-I telefoni si trovano tramite il server pubblico gratuito di PeerJS, quindi serve internet. Audio e comandi viaggiano cifrati e diretti tra i telefoni; se la rete lo impedisce, passano da un server ponte.
+- `LanServer.java`: il telefono che crea la festa fa da server nel Wi-Fi (porta 8787). Il codice contiene il suo indirizzo. Non passa nulla da internet, e i dati nel Wi-Fi non sono cifrati.
+- `SessionMuter.java`: zittisce l'app di musica sul telefono che trasmette, così Coro può risuonarla a tempo.
+- `src/lan.js`, `src/party.js`: rete, orologi, brani. Le feste create da iPhone o dal sito usano WebRTC e il server pubblico PeerJS.
+- `src/engine.js`: suona al momento giusto e corregge le derive.
+- `src/field.js`: le onde animate. `src/main.js`: schermate.
 
 Per lavorarci dal computer: `npm install`, `npm run dev`. Per aprire i progetti nativi: `npm run sync`, poi `npx cap open android` o `npx cap open ios`.

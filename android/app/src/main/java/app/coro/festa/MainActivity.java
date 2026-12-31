@@ -11,6 +11,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(LiveAudioPlugin.class);
+        registerPlugin(LanPlugin.class);
         super.onCreate(savedInstanceState);
         // Schermo acceso durante la festa: se si spegne, Android può fermare l'audio.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

@@ -8,12 +8,14 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
+import android.media.audiofx.AudioEffect;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.net.wifi.WifiManager;
@@ -23,13 +25,15 @@ import android.os.Looper;
 import android.os.PowerManager;
 import androidx.annotation.RequiresApi;
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 
 /** Tiene viva la cattura anche mentre Coro è in secondo piano. */
 @RequiresApi(29)
 public class LiveAudioService extends Service {
 
     interface Listener {
-        void onAudio(byte[] pcm, int length);
+        void onAudio(double n, double t0, byte[] pcm, int length);
+        void onMuted(int count);
         void onStopped(String error);
     }
 
@@ -47,6 +51,7 @@ public class LiveAudioService extends Service {
     private WifiManager.WifiLock wifi;
     private int savedVolume = -1;
     private String error;
+    private SessionMuter sessions;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -120,6 +125,17 @@ public class LiveAudioService extends Service {
         savedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC);
         am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.min(1, savedVolume), 0);
 
+        // Appena riesco a zittire l'app di musica, rimetto il volume: suona Coro.
+        IntentFilter f = new IntentFilter(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
+        f.addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION);
+        sessions = new SessionMuter();
+        ContextCompat.registerReceiver(this, sessions, f, ContextCompat.RECEIVER_EXPORTED);
+        SessionMuter.begin(count -> {
+            restoreVolume();
+            Listener l = listener;
+            if (l != null) l.onMuted(count);
+        });
+
         final AudioRecord rec = record;
         new Thread(() -> read(rec), "coro-diretta").start();
     }
@@ -127,6 +143,9 @@ public class LiveAudioService extends Service {
     private void read(AudioRecord rec) {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
         byte[] buf = new byte[CHUNK];
+        double[] births = new double[75];
+        double n0 = 0, t0 = Double.NaN;
+        int seen = 0;
         while (running) {
             int n = 0;
             while (running && n < CHUNK) {
@@ -139,10 +158,29 @@ public class LiveAudioService extends Service {
                 }
                 n += r;
             }
+            if (!running) break;
+            // Quando è nato il campione 0? I blocchi arrivano a volte in ritardo e
+            // mai in anticipo, quindi vale la stima più bassa tra le ultime.
+            int frames = n / 4;
+            births[seen++ % births.length] = LanServer.now() - (n0 + frames) * 1000.0 / RATE;
+            double birth = Double.MAX_VALUE;
+            for (int i = 0; i < Math.min(seen, births.length); i++) birth = Math.min(birth, births[i]);
+            t0 = Double.isNaN(t0) || Math.abs(birth - t0) > 80 ? birth : t0 + (birth - t0) * 0.02;
+
+            LanServer s = LanServer.current;
+            if (s != null) s.live(n0, t0, buf, n);
             Listener l = listener;
-            if (running && l != null) l.onAudio(buf, n);
+            if (l != null) l.onAudio(n0, t0, buf, n);
+            n0 += frames;
         }
         rec.release();
+    }
+
+    private synchronized void restoreVolume() {
+        if (savedVolume < 0) return;
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0);
+        savedVolume = -1;
     }
 
     private Notification notification() {
@@ -177,10 +215,9 @@ public class LiveAudioService extends Service {
         if (projection != null) projection.stop();
         if (wake != null && wake.isHeld()) wake.release();
         if (wifi != null && wifi.isHeld()) wifi.release();
-        if (savedVolume >= 0) {
-            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0);
-        }
+        if (sessions != null) unregisterReceiver(sessions);
+        SessionMuter.end();
+        restoreVolume();
         Listener l = listener;
         if (l != null) l.onStopped(error);
         super.onDestroy();
