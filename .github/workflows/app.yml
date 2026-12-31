@@ -23,7 +23,7 @@ jobs:
   # L'iPhone si compila solo a mano (Run workflow): i Mac di GitHub fanno spesso attendere.
   iphone:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-26
+    runs-on: macos-26-intel # meno affollati dei Mac con chip Apple
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
