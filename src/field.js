@@ -85,7 +85,13 @@ export class Field {
     const { canvas, gl: g, u } = this;
     const dt = Math.min(0.1, (t - this.last) / 1000);
     this.last = t;
-    const dpr = Math.min(devicePixelRatio || 1, 1.5);
+    // Se il telefono fatica abbasso la definizione: la musica viene prima.
+    this.pace = (this.pace || 0.016) * 0.97 + dt * 0.03;
+    if (this.pace > 0.026 && t - (this.eased || 0) > 2000 && (this.sharp || 1.5) > 0.4) {
+      this.sharp = (this.sharp || 1.5) * 0.65;
+      this.eased = t;
+    }
+    const dpr = Math.min(devicePixelRatio || 1, this.sharp || 1.5);
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {

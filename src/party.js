@@ -25,6 +25,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
 const uid = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
+// Differenza tra l'orologio della festa e quello di questa pagina, misurata di
+// continuo. I campioni più veloci sono i più precisi: ne medio i tre migliori.
+class ClockSync {
+  constructor() { this.samples = []; this.delta = 0; }
+  pong(m) {
+    const now = performance.now();
+    this.samples.push({ rtt: now - m.c, delta: m.h - (now + m.c) / 2 });
+    if (this.samples.length > 30) this.samples.shift();
+    const best = [...this.samples].sort((a, b) => a.rtt - b.rtt).slice(0, 3);
+    this.delta = best.reduce((s, x) => s + x.delta, 0) / best.length;
+  }
+  get ready() { return this.samples.length >= 6; }
+}
+
 function openPeer(id) {
   return new Promise((resolve, reject) => {
     const peer = id ? new Peer(id, PEER_OPTS) : new Peer(PEER_OPTS);
@@ -60,6 +74,7 @@ export class Host {
       this.code = this.lan.code;
       this.link = this.lan.link;
       this.delta = this.lan.delta;
+      this.syncSelf();
       return;
     }
     for (let i = 0; ; i++) {
@@ -74,6 +89,25 @@ export class Host {
     });
     this.peer.on('error', (e) => console.warn('peer', e.type));
     this.timer = setInterval(() => this.sweep(), 3000);
+  }
+
+  // Anche questo telefono misura l'orologio del server come tutti gli altri,
+  // collegandosi a sé stesso: così l'errore è lo stesso per tutti.
+  syncSelf() {
+    const sync = new ClockSync();
+    const me = joinServer('127.0.0.1', this.code, { self: true }, () => {});
+    const ping = () => me.send({ t: 'ping', c: performance.now() });
+    me.on('data', (m) => {
+      if (m.t !== 'pong') return;
+      sync.pong(m);
+      if (sync.ready) this.delta = sync.delta;
+    });
+    for (let i = 1; i <= 12; i++) setTimeout(ping, i * 80);
+    const timer = setInterval(ping, 1000);
+    me.on('close', () => {
+      clearInterval(timer);
+      if (!this.closed) setTimeout(() => { if (!this.closed) this.syncSelf(); }, 2000);
+    });
   }
 
   accept(conn) {
@@ -101,6 +135,7 @@ export class Host {
   }
 
   join(conn, meta) {
+    if (meta.self) return;
     const id = String(meta.id || '');
     if (!id) return conn.close();
     const old = this.guests.get(id);
@@ -382,13 +417,12 @@ export class Guest {
     this.name = name;
     this.changed = onchange;
     this.id = uid();
-    this.delta = 0; // orologio di chi ha creato la festa - il mio
-    this.samples = [];
+    this.sync = new ClockSync();
     this.tracks = [];
     this.blobs = new Map();
     this.status = 'connecting';
     this.duration = 0;
-    this.engine = new Engine(() => performance.now() + this.delta);
+    this.engine = new Engine(() => performance.now() + this.sync.delta);
     this.engine.setOffset(settings.offset);
   }
 
@@ -401,7 +435,7 @@ export class Guest {
 
   async connect() {
     this.synced = false;
-    this.samples = [];
+    this.sync = new ClockSync();
     const ip = codeIp(this.code);
     if (ip) await this.connectLan(ip); else await this.connectWeb();
     this.status = 'ok';
@@ -537,14 +571,9 @@ export class Guest {
 
   onHost(m) {
     if (m.t === 'pong') {
-      const now = performance.now();
-      this.lastPong = now;
-      this.samples.push({ rtt: now - m.c, delta: m.h - (now + m.c) / 2 });
-      if (this.samples.length > 30) this.samples.shift();
-      // I campioni più veloci sono i più precisi: ne medio i tre migliori.
-      const best = [...this.samples].sort((a, b) => a.rtt - b.rtt).slice(0, 3);
-      this.delta = best.reduce((s, x) => s + x.delta, 0) / best.length;
-      if (!this.synced && this.samples.length >= 6) {
+      this.lastPong = performance.now();
+      this.sync.pong(m);
+      if (!this.synced && this.sync.ready) {
         this.synced = true;
         if (this.pending) { this.engine.setTarget(this.pending); this.pending = null; }
       }
