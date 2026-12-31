@@ -2,5 +2,10 @@
   "appId": "app.coro.festa",
   "appName": "Coro",
   "webDir": "dist",
-  "backgroundColor": "#14245c"
+  "backgroundColor": "#07282c",
+  "plugins": {
+    "SystemBars": {
+      "style": "DARK"
+    }
+  }
 }

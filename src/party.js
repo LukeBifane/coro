@@ -3,7 +3,8 @@
 // PeerJS serve solo a farli trovare, e a fare da ponte se la rete li blocca.
 
 import { Peer } from 'peerjs';
-import { Engine, CLICK_ID } from './engine.js';
+import { Engine, CLICK_ID, LIVE_RATE } from './engine.js';
+import { startCapture } from './live.js';
 
 const PREFIX = 'coro-festa-';
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // senza I, O, 0, 1
@@ -12,6 +13,7 @@ const CHUNK = 16 * 1024;
 const MAX_QUEUED = 1024 * 1024;
 const MAX_FILE = 200 * 1024 * 1024;
 const WAIT_READY = 15000;
+const LIVE_QUEUE = 600 * 1024; // circa 3 secondi: oltre, meglio saltare che accumulare ritardo
 
 const env = import.meta.env;
 const PEER_OPTS = env.VITE_PEER_HOST
@@ -80,21 +82,37 @@ export class Host {
       });
       return;
     }
+    if (conn.label === 'live') {
+      conn.on('open', () => {
+        const g = this.guests.get(id);
+        if (g) g.live = conn; else conn.close();
+      });
+      return;
+    }
     conn.on('open', () => {
       this.guests.get(id)?.ctl.close();
       const g = {
         id, ctl: conn, file: null, sent: new Set(), ready: null, progress: null,
         name: String(meta.name || 'Cassa').slice(0, 24),
-        offset: clamp(meta.offset, -600, 600), volume: 1, seen: performance.now(),
+        hue: this.freeHue(), offset: clamp(meta.offset, -600, 600), volume: 1, seen: performance.now(),
       };
       this.guests.set(id, g);
       conn.on('data', (m) => this.onGuest(g, m));
       conn.on('close', () => this.drop(g));
-      conn.send({ t: 'welcome', host: this.name });
+      conn.send({ t: 'welcome', host: this.name, hue: g.hue });
       conn.send(this.listMsg());
+      if (this.live) conn.send({ t: 'live', on: true });
       if (this.current) { conn.send({ t: 'load', id: this.current }); conn.send(this.stateMsg()); }
       this.changed();
     });
+  }
+
+  // Colore della cassa: il primo libero. Lo 0 è di chi ha creato la festa.
+  freeHue() {
+    const used = new Set([...this.guests.values()].map((g) => g.hue));
+    let i = 1;
+    while (used.has(i)) i++;
+    return i;
   }
 
   onGuest(g, m) {
@@ -113,6 +131,7 @@ export class Host {
     this.guests.delete(g.id);
     g.ctl.close();
     g.file?.close();
+    g.live?.close();
     this.readyCheck?.();
     this.changed();
   }
@@ -192,9 +211,78 @@ export class Host {
     this.changed();
   }
 
+  // Diretta: prendo l'audio dell'app di musica e lo mando numerato agli ospiti.
+  // Da questo telefono non esce nulla, perché suonerebbe prima delle casse.
+  async startLive() {
+    if (this.live || this.liveStarting) return;
+    this.liveStarting = true;
+    this.error = null;
+    const live = { n: 0, t0: null, births: [], level: 0, heard: 0, since: performance.now() };
+    try {
+      live.stop = await startCapture((bytes) => this.onLive(live, bytes), (err) => this.endLive(live, err));
+    } catch (e) {
+      const m = e?.message;
+      this.error = m === 'old' ? 'La diretta richiede Android 10 o successivo.'
+        : m === 'permission' ? 'Senza il permesso audio Coro non può trasmettere. Puoi concederlo dalle impostazioni del telefono.'
+        : m === 'denied' ? 'Diretta non avviata: per trasmettere, Android chiede di confermare la condivisione.'
+        : 'Diretta non avviata. Riprova.';
+      return;
+    } finally { this.liveStarting = false; this.changed(); }
+    if (this.closed || live.ended) { live.stop(); return; }
+    this.halt();
+    this.live = live;
+    this.broadcast({ t: 'live', on: true });
+    this.changed();
+  }
+
+  onLive(live, bytes) {
+    if (this.live !== live) return;
+    const pcm = new Int16Array(bytes.buffer);
+    const len = pcm.length / 2;
+    const now = performance.now();
+    // Quando è nato il campione 0? I blocchi arrivano a volte in ritardo e mai
+    // in anticipo, quindi vale la stima più bassa tra le ultime.
+    live.births.push(now - ((live.n + len) / LIVE_RATE) * 1000);
+    if (live.births.length > 75) live.births.shift();
+    const birth = Math.min(...live.births);
+    live.t0 = live.t0 === null || Math.abs(birth - live.t0) > 80 ? birth : live.t0 + (birth - live.t0) * 0.02;
+
+    let sum = 0;
+    for (let i = 0; i < pcm.length; i += 8) sum += pcm[i] * pcm[i];
+    live.level = Math.min(1, (Math.sqrt(sum / (pcm.length / 8)) / 32768) * 3);
+    if (live.level > 0.002) live.heard = now;
+
+    const msg = new ArrayBuffer(16 + bytes.byteLength);
+    new Float64Array(msg, 0, 2).set([live.n, live.t0]);
+    new Uint8Array(msg, 16).set(bytes);
+    live.n += len;
+    for (const g of this.guests.values()) {
+      if (g.live?.open && g.live.dataChannel.bufferedAmount < LIVE_QUEUE) g.live.send(msg);
+    }
+  }
+
+  // Vero se la diretta è attiva ma da un po' non arriva musica.
+  get liveSilent() {
+    return !!this.live && performance.now() - Math.max(this.live.heard, this.live.since) > 6000;
+  }
+
+  stopLive() { this.live?.stop(); }
+
+  endLive(live, err) {
+    live.ended = true;
+    if (this.live !== live) return;
+    this.live = null;
+    if (err) this.error = 'La diretta si è interrotta. Puoi riavviarla.';
+    this.broadcast({ t: 'live', on: false });
+    this.changed();
+  }
+
+  level() { return this.live ? this.live.level : this.engine.level(); }
+
   // Avvia un brano: aspetto che tutti lo abbiano pronto, poi do un orario
   // di partenza comune poco avanti nel futuro.
   async play(id) {
+    if (this.live) return;
     const token = ++this.playToken;
     this.error = null;
     this.current = id;
@@ -269,6 +357,7 @@ export class Host {
   close() {
     this.closed = true;
     clearInterval(this.timer);
+    this.stopLive();
     this.broadcast({ t: 'bye' });
     this.engine.close();
     setTimeout(() => this.peer.destroy(), 300);
@@ -311,8 +400,10 @@ export class Guest {
         if (m.t === 'welcome') {
           clearTimeout(timer);
           this.hostName = String(m.host).slice(0, 24);
+          this.hue = Number(m.hue) || 1;
           this.lastPong = performance.now();
           this.openFile(peer, metadata);
+          this.openLive(peer, metadata);
           resolve();
         }
         this.onHost(m);
@@ -354,6 +445,17 @@ export class Guest {
     });
   }
 
+  openLive(peer, metadata) {
+    const conn = peer.connect(PREFIX + this.code, { label: 'live', serialization: 'raw', reliable: true, metadata });
+    conn.on('data', (d) => {
+      if (!this.synced || !(d instanceof ArrayBuffer) || d.byteLength <= 16) return;
+      const [n, t0] = new Float64Array(d, 0, 2);
+      this.engine.pushLive(n, t0, new Int16Array(d.slice(16)));
+    });
+  }
+
+  level() { return this.engine.level(); }
+
   send(m) { if (this.ctl?.open) this.ctl.send(m); }
 
   ping() { this.send({ t: 'ping', c: performance.now() }); }
@@ -383,6 +485,11 @@ export class Guest {
       const t = { id: m.id, playing: m.playing, pos: m.pos, at: m.at };
       this.duration = m.duration;
       if (this.synced) this.engine.setTarget(t); else this.pending = t;
+    }
+    if (m.t === 'live') {
+      this.live = !!m.on;
+      if (this.live) this.engine.startLive().catch(() => { this.failed = true; this.changed(); });
+      else this.engine.stopLive();
     }
     if (m.t === 'set' && m.key === 'offset') { this.engine.setOffset(clamp(m.v, -600, 600)); this.onoffset?.(this.engine.offsetMs); }
     if (m.t === 'set' && m.key === 'volume') this.engine.setVolume(clamp(m.v, 0, 1));

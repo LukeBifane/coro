@@ -12,7 +12,8 @@
     "@capacitor/android": "^8.7.2",
     "@capacitor/core": "^8.7.2",
     "@capacitor/ios": "^8.7.2",
-    "@fontsource-variable/bricolage-grotesque": "^6.0.3",
+    "@fontsource-variable/hanken-grotesk": "^6.0.2",
+    "@fontsource-variable/unbounded": "^6.0.2",
     "peerjs": "^1.5.5"
   },
   "devDependencies": {

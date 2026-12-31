@@ -1,7 +1,10 @@
-import '@fontsource-variable/bricolage-grotesque';
+import '@fontsource-variable/unbounded';
+import '@fontsource-variable/hanken-grotesk';
 import './style.css';
 import { Host, Guest, CODE_LEN } from './party.js';
 import { CLICK_ID } from './engine.js';
+import { liveApps, openApp } from './live.js';
+import { Field, HUES } from './field.js';
 
 const app = document.getElementById('app');
 const picker = document.getElementById('files');
@@ -9,13 +12,14 @@ const $ = (s) => app.querySelector(s);
 let party = null;
 let ticker = null;
 let wake = null;
+let live = { supported: false, apps: [] };
+liveApps().then((l) => { live = l; });
 
 const store = {
   get(k, d) { try { return localStorage.getItem('coro.' + k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('coro.' + k, v); } catch {} },
 };
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-const ms = (v) => `${v > 0 ? '+' : ''}${v} ms`;
 const text = (el, s) => { if (el && el.textContent !== s) el.textContent = s; };
 
 // Nell'app lo schermo acceso è gestito dalla parte nativa; questo serve sul web.
@@ -36,29 +40,32 @@ function explain(e) {
   return 'Collegamento non riuscito. Riprova.';
 }
 
-function cones() {
-  // Tre casse diverse, un solo giro di onde.
-  const c = (x, r) => `<rect x="${x - r - 9}" y="${140 - r * 2 - 18}" width="${r * 2 + 18}" height="${r * 2 + 18}" rx="14" fill="#1d3178" stroke="#3a51a3" stroke-width="2"/><circle cx="${x}" cy="${131 - r}" r="${r}" fill="#ffd93b"/><circle cx="${x}" cy="${131 - r}" r="${r * .62}" fill="#14245c"/><circle cx="${x}" cy="${131 - r}" r="${r * .24}" fill="#ffd93b"/>`;
-  return `<svg class="cones" viewBox="0 0 320 150" aria-hidden="true">${c(50, 34)}${c(160, 54)}${c(267, 28)}</svg>`;
-}
+const hue = (i) => HUES[i % HUES.length];
+const html = (s) => { const t = document.createElement('template'); t.innerHTML = s.trim(); return t.content.firstChild; };
 
 function home(error = '') {
   clearInterval(ticker);
   party = null;
   wake?.release?.().catch(() => {});
-  app.className = '';
+  app.className = 'home';
   app.innerHTML = `
-    <header class="stack"><h1>Coro</h1><p>Un telefono per ogni cassa, di qualsiasi marca. La stessa musica su tutte.</p></header>
-    ${cones()}
-    <label class="field"><span>Che cassa è collegata a questo telefono?</span>
-      <input id="name" maxlength="24" placeholder="Per esempio JBL" autocomplete="off"></label>
-    <p class="error" role="alert"></p>
-    <button class="main" id="create">Crea la festa</button>
-    <form class="stack" id="join">
-      <label class="field"><span>Oppure entra con il codice</span>
-        <input id="code" maxlength="${CODE_LEN}" placeholder="Codice" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
-      <button class="alt" type="submit">Entra</button>
+    <header class="stage"><canvas aria-hidden="true"></canvas><h1>Coro</h1><p class="tag">Casse di marche diverse, una sola musica.</p></header>
+    <div class="stack">
+      <label class="field"><span>Nome della cassa collegata a questo telefono</span>
+        <input id="name" maxlength="24" placeholder="Per esempio JBL" autocomplete="off"></label>
+      <p class="error" role="alert"></p>
+      <button class="go" id="create">Crea la festa</button>
+    </div>
+    <form class="last" id="join">
+      <div class="row"><label class="field" style="flex:1"><span>Hai un codice?</span>
+        <input id="code" maxlength="${CODE_LEN}" placeholder="------" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      <button class="ghost" type="submit">Entra</button></div>
     </form>`;
+  const cv = $('canvas');
+  new Field(cv, () => {
+    const w = cv.clientWidth, h = cv.clientHeight;
+    return [[0.2, 0.36, 20], [0.52, 0.26, 40], [0.84, 0.46, 27]].map(([x, y, r], i) => ({ x: x * w, y: y * h, r, hue: hue(i), on: true }));
+  }, () => 0.18 + 0.14 * Math.sin(performance.now() / 420) ** 2);
   $('#name').value = store.get('name', '');
   $('.error').textContent = error;
   const start = async (label, make) => {
@@ -67,13 +74,13 @@ function home(error = '') {
     const btns = [...app.querySelectorAll('button')];
     btns.forEach((b) => (b.disabled = true));
     $('.error').textContent = '';
-    label.dataset.old = label.textContent;
+    const old = label.textContent;
     label.textContent = 'Mi collego…';
     try { await make(name, { offset: Number(store.get('offset', 0)) || 0 }); keepAwake(); }
     catch (e) {
       party = null;
       btns.forEach((b) => (b.disabled = false));
-      label.textContent = label.dataset.old;
+      label.textContent = old;
       $('.error').textContent = explain(e);
     }
   };
@@ -103,41 +110,108 @@ const ICON = {
   pause: '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
 };
 
+
+// Posizioni delle casse nella scena, in proporzione alla sua misura.
+function places(n) {
+  if (n === 1) return [[0.5, 0.52]];
+  if (n === 2) return [[0.27, 0.52], [0.73, 0.52]];
+  if (n === 3) return [[0.18, 0.6], [0.5, 0.41], [0.82, 0.6]];
+  return Array.from({ length: n }, (_, i) => [0.15 + (0.7 * i) / (n - 1), i % 2 ? 0.63 : 0.38]);
+}
+
+const devices = (h) => [
+  { id: 'me', me: true, name: h.name, hue: 0, offset: h.engine.offsetMs, volume: h.engine.volume },
+  ...h.guests.values(),
+];
+
+function status(h, d) {
+  if (d.me) return h.live ? 'regista, muto' : 'questo telefono';
+  if (d.blocked) return 'da riattivare';
+  if (d.failed) return 'non legge il brano';
+  if (d.progress != null && !h.live) return `riceve ${d.progress}%`;
+  return 'collegata';
+}
+
+let tab = 'app';
+
 function hostView() {
-  app.className = 'playing-host';
+  tab = live.supported ? 'app' : 'mine';
+  app.className = 'host';
   app.innerHTML = `
-    <header class="row between"><div class="stack" style="gap:6px"><span>Codice della festa</span><span class="big" id="partycode"></span></div>
-      <button class="alt" id="leave">Chiudi</button></header>
     <button class="wake" id="wake" hidden>Audio in pausa. Tocca per riattivarlo</button>
-    <section class="stack">
-      <div class="row between"><h2>Casse</h2><button class="alt" id="cal" aria-pressed="false">Allinea</button></div>
-      <p id="calhelp"></p>
-      <ul class="list" id="devs"></ul>
+    <header class="stage"><canvas aria-hidden="true"></canvas>
+      <div class="top row between"><div><span class="small" id="codelabel">Codice della festa</span><br><button class="code" id="partycode" aria-label="Copia il codice"></button></div>
+        <button class="ghost" id="leave">Chiudi</button></div>
+      <div id="spots"></div>
+      <div class="foot row between"><p id="hint" aria-live="polite"></p><button class="ghost" id="cal" aria-pressed="false">Allinea</button></div>
+    </header>
+    <div class="tabs" role="tablist" ${live.supported ? '' : 'hidden'}>
+      <button role="tab" data-tab="app">Da un’app</button><button role="tab" data-tab="mine">I miei brani</button></div>
+    <section class="panel stack" id="p-app">
+      <div id="off" class="stack"><h2>Spotify, YouTube Music e altre</h2>
+        <p>Quello che suona su questo telefono va in diretta su tutte le casse. Android ti chiederà di condividere lo schermo: Coro usa solo l’audio.</p>
+        <button class="go" id="golive">Vai in diretta</button>
+        <p class="small">Durante la diretta questo telefono fa da regista e resta muto: collega ogni cassa a un altro telefono.</p></div>
+      <div id="on" class="stack" hidden><div class="live"><i></i><h2>Sei in diretta</h2></div>
+        <p id="livehint" aria-live="polite"></p>
+        <div class="apps" id="apps"></div>
+        <button class="go" id="endlive">Ferma la diretta</button></div>
+      <p class="error" data-err role="alert"></p>
     </section>
-    <section class="stack">
-      <div class="row between"><h2>Musica</h2><button class="alt" id="add">Aggiungi brani</button></div>
-      <p class="error" id="err" role="alert"></p>
+    <section class="panel docked stack" id="p-mine">
+      <div class="row between"><h2>I miei brani</h2><button class="ghost" id="add">Aggiungi</button></div>
+      <p class="error" data-err role="alert"></p>
+      <p id="busy" hidden>Ferma la diretta per suonare i tuoi brani.</p>
       <p id="empty">Scegli i file audio salvati sul telefono. Gli altri li ricevono da qui, non devono averli.</p>
       <ul class="list" id="tracks"></ul>
+      <div class="dock" id="dock"><div>
+        <div class="row between"><span class="cut" id="now" style="font-weight:700"></span><span class="time" id="time"></span></div>
+        <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Posizione nel brano">
+        <div class="row ctrl"><button id="prev" aria-label="Brano precedente">${ICON.prev}</button>
+          <button id="go" class="play" aria-label="Riproduci">${ICON.play}</button>
+          <button id="next" aria-label="Brano successivo">${ICON.next}</button></div>
+      </div></div>
     </section>
-    <div class="dock"><div>
-      <div class="row between"><span class="now" id="now"></span><span class="time" id="time"></span></div>
-      <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Posizione nel brano">
-      <div class="row ctrl"><button id="prev" aria-label="Brano precedente">${ICON.prev}</button>
-        <button id="go" class="go" aria-label="Riproduci">${ICON.play}</button>
-        <button id="next" aria-label="Brano successivo">${ICON.next}</button></div>
-    </div></div>`;
-  $('#partycode').textContent = party.code;
+    <dialog id="sheet"></dialog>`;
+  const code = $('#partycode');
+  code.textContent = party.code;
+  code.onclick = async () => {
+    try { await navigator.clipboard.writeText(party.code); text($('#codelabel'), 'Codice copiato'); } catch { return; }
+    setTimeout(() => text($('#codelabel'), 'Codice della festa'), 1800);
+  };
   $('#leave').onclick = () => { if (confirm('Chiudere la festa? La musica si ferma su tutte le casse.')) { party.close(); home(); } };
   $('#wake').onclick = async () => { await party.engine.unlock(); drawHost(); };
   $('#cal').onclick = () => party.calibrate(!party.calibrating);
+  app.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab; drawHost(); }));
+  $('#golive').onclick = async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    await party.startLive();
+    b.disabled = false;
+  };
+  $('#endlive').onclick = () => party.stopLive();
+  $('#apps').replaceChildren(...live.apps.map((a) => {
+    const b = html('<button class="ghost"></button>');
+    b.textContent = `Apri ${a.name}`;
+    b.onclick = () => openApp(a.id).catch(() => b.remove());
+    return b;
+  }));
   $('#add').onclick = () => picker.click();
   $('#prev').onclick = () => (party.engine.position() > 3 ? party.seek(0) : party.step(-1));
   $('#next').onclick = () => party.step(1);
   $('#go').onclick = () => { if (party.calibrating) party.halt(); party.toggle(); };
   const seek = $('#seek');
-  seek.oninput = () => (seek.dataset.drag = '1');
+  seek.oninput = () => { seek.dataset.drag = '1'; fill(seek); };
   seek.onchange = () => { delete seek.dataset.drag; party.seek((seek.value / 1000) * party.duration); };
+
+  const cv = $('canvas');
+  new Field(cv, () => {
+    const h = party;
+    if (!h?.guests) return [];
+    const ds = devices(h), w = cv.clientWidth, ht = cv.clientHeight, r = ds.length < 3 ? 32 : ds.length === 3 ? 28 : 22;
+    const on = !!h.live || h.engine.target.playing;
+    return places(ds.length).map(([x, y], i) => ({ x: x * w, y: y * ht, r, hue: hue(ds[i].hue), on: on && !(ds[i].me && h.live) }));
+  }, () => party?.level?.() ?? 0);
   drawHost();
   ticker = setInterval(drawTime, 250);
 }
@@ -145,83 +219,126 @@ function hostView() {
 picker.onchange = () => {
   const skipped = party?.addFiles?.([...picker.files]) || [];
   picker.value = '';
-  if (skipped.length && $('#err')) $('#err').textContent = `Troppo grandi o vuoti, saltati: ${skipped.join(', ')}`;
+  if (skipped.length) party.error = `Troppo grandi o vuoti, saltati: ${skipped.join(', ')}`;
+  if (skipped.length) drawHost();
 };
 
+const fill = (r) => r.style.setProperty('--p', `${((r.value - r.min) / (r.max - r.min)) * 100}%`);
+
 function slider(label, min, max, step, value, show, oninput, onchange) {
-  const row = document.createElement('label');
-  row.className = 'slide';
-  row.innerHTML = '<span></span><input type="range"><output></output>';
-  const [s, r, o] = row.children;
+  const row = html('<label class="slide"><span></span><output></output><input type="range"></label>');
+  const [s, o, r] = row.children;
   s.textContent = label;
   Object.assign(r, { min, max, step });
+  const paint = () => { o.textContent = show(+r.value); fill(r); };
   r.value = value;
-  o.textContent = show(+r.value);
-  r.oninput = () => { r.dataset.drag = '1'; o.textContent = show(+r.value); oninput?.(+r.value); };
+  paint();
+  r.oninput = () => { r.dataset.drag = '1'; paint(); oninput?.(+r.value); };
   r.onchange = () => { delete r.dataset.drag; onchange?.(+r.value); };
-  row.put = (v) => { if (!r.dataset.drag && +r.value !== v) { r.value = v; o.textContent = show(v); } };
+  row.put = (v) => { if (!r.dataset.drag && +r.value !== v) { r.value = v; paint(); } };
+  row.nudge = (d) => { r.value = +r.value + d; paint(); onchange?.(+r.value); };
   return row;
+}
+
+const early = (v) => (v === 0 ? 'nessuna correzione' : `${Math.abs(v)} ms ${v > 0 ? 'prima' : 'dopo'}`);
+
+// Cursore dei tempi con due pulsanti: "prima" se la cassa è in ritardo, "dopo" se anticipa.
+function timing(value, onchange) {
+  const row = slider('Quando suona', -600, 600, 5, value, early, null, onchange);
+  const btns = html('<div class="nudge"><button class="ghost" type="button">Dopo</button><button class="ghost" type="button">Prima</button></div>');
+  btns.children[0].onclick = () => row.nudge(-10);
+  btns.children[1].onclick = () => row.nudge(10);
+  return [row, btns];
+}
+
+function openSheet(id) {
+  const h = party, d = devices(h).find((x) => x.id === id), sheet = $('#sheet');
+  if (!d) return;
+  sheet.dataset.id = id;
+  sheet.style.setProperty('--hue', hue(d.hue));
+  sheet.setAttribute('aria-label', d.name);
+  const top = html('<div class="row between"><h2 class="cut"></h2><button class="ghost">Fatto</button></div>');
+  top.children[0].textContent = d.name;
+  top.children[1].onclick = () => sheet.close();
+  const vol = slider('Volume', 0, 100, 1, Math.round(d.volume * 100), (v) => `${v}%`, (v) => {
+    if (d.me) h.engine.setVolume(v / 100); else h.setGuest(id, 'volume', v / 100);
+  });
+  const [time, btns] = timing(d.offset, (v) => {
+    if (d.me) { h.engine.setOffset(v); store.set('offset', v); } else h.setGuest(id, 'offset', v);
+  });
+  const note = html('<p class="small">Se senti questa cassa in ritardo rispetto alle altre, tocca Prima.</p>');
+  const box = html('<div class="stack"></div>');
+  box.append(top, vol, time, btns, note);
+  sheet.replaceChildren(box);
+  sheet.time = time;
+  sheet.onclick = (e) => { if (e.target === sheet) sheet.close(); };
+  sheet.showModal();
 }
 
 function drawHost() {
   const h = party;
+  if (!$('#spots')) return;
   const cal = h.calibrating;
-  $('#wake').hidden = !h.engine.blocked;
+  const ds = devices(h);
+  $('#wake').hidden = !h.engine.blocked || !!h.live;
   $('#cal').setAttribute('aria-pressed', cal);
+  $('#cal').hidden = !!h.live || !h.guests.size;
   text($('#cal'), cal ? 'Fine' : 'Allinea');
-  text($('#calhelp'), cal
-    ? 'Metti le casse vicine. Sposta il cursore Anticipo finché senti un colpo solo. Se una cassa arriva dopo, dalle più anticipo.'
-    : h.guests.size ? 'Se senti l’eco tra le casse, tocca Allinea.' : 'Sugli altri telefoni apri Coro e scrivi il codice.');
+  text($('#hint'), cal ? 'Una cassa è in ritardo? Toccala e scegli Prima.'
+    : !h.guests.size ? 'Sugli altri telefoni apri Coro e scrivi il codice.'
+    : h.live ? '' : 'Tocca una cassa per regolarla.');
 
-  const devs = [{ id: 'me', name: h.name, offset: h.engine.offsetMs, volume: h.engine.volume, me: true }, ...h.guests.values()];
-  const ul = $('#devs');
-  for (const li of [...ul.children]) if (!devs.some((d) => d.id === li.dataset.id)) li.remove();
-  for (const d of devs) {
-    let li = [...ul.children].find((x) => x.dataset.id === d.id);
-    if (!li) {
-      li = document.createElement('li');
-      li.className = 'dev';
-      li.dataset.id = d.id;
-      li.innerHTML = '<div class="row between"><span class="name"></span><span class="note"></span></div>';
-      li.off = slider('Anticipo', -600, 600, 5, d.offset, ms, null, (v) => {
-        if (d.me) { h.engine.setOffset(v); store.set('offset', v); } else h.setGuest(d.id, 'offset', v);
-      });
-      li.vol = slider('Volume', 0, 100, 1, d.volume * 100, (v) => `${v}%`, (v) => {
-        if (d.me) h.engine.setVolume(v / 100); else h.setGuest(d.id, 'volume', v / 100);
-      });
-      li.append(li.off, li.vol);
-      ul.append(li);
+  const box = $('#spots'), pos = places(ds.length), r = ds.length < 3 ? 32 : ds.length === 3 ? 28 : 22;
+  for (const b of [...box.children]) if (!ds.some((d) => d.id === b.dataset.id)) b.remove();
+  ds.forEach((d, i) => {
+    let b = [...box.children].find((x) => x.dataset.id === d.id);
+    if (!b) {
+      b = html('<button class="spot"><b class="cut"></b><small class="cut"></small></button>');
+      b.dataset.id = d.id;
+      b.onclick = () => openSheet(d.id);
+      box.append(b);
     }
-    text(li.querySelector('.name'), d.name);
-    const note = li.querySelector('.note');
-    const warn = d.blocked || d.failed;
-    note.classList.toggle('warn', !!warn);
-    text(note, d.me ? 'questo telefono' : d.blocked ? 'da riattivare' : d.failed ? 'non legge il brano'
-      : d.progress != null ? `riceve ${d.progress}%` : 'collegata');
-    li.off.put(d.offset);
-    li.vol.put(Math.round(d.volume * 100));
+    b.style.left = `${pos[i][0] * 100}%`;
+    b.style.top = `calc(${pos[i][1] * 100}% + 22px)`;
+    b.style.height = `${r * 2 + 52}px`;
+    b.classList.toggle('warn', !!(d.blocked || d.failed));
+    text(b.children[0], d.name);
+    text(b.children[1], status(h, d));
+  });
+  const sheet = $('#sheet');
+  if (sheet.open) {
+    const d = ds.find((x) => x.id === sheet.dataset.id);
+    if (d) sheet.time.put(d.offset); else sheet.close();
   }
 
-  text($('#err'), h.error || '');
-  $('#empty').hidden = h.tracks.length > 0;
-  const key = h.tracks.map((t) => t.id).join() + '|' + h.current;
+  app.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
+  $('#p-app').hidden = tab !== 'app';
+  $('#p-mine').hidden = tab !== 'mine';
+  $('#off').hidden = !!h.live;
+  $('#on').hidden = !h.live;
+  $('#busy').hidden = !h.live;
+  $('#dock').hidden = !!h.live || (!h.tracks.length && !cal);
+  app.querySelectorAll('[data-err]').forEach((e) => text(e, h.error || ''));
+  $('#empty').hidden = h.tracks.length > 0 || !!h.live;
+
+  const key = h.tracks.map((t) => t.id).join() + '|' + h.current + '|' + !!h.live;
   const tl = $('#tracks');
   if (tl.dataset.key !== key) {
     tl.dataset.key = key;
     tl.replaceChildren(...h.tracks.map((t) => {
-      const li = document.createElement('li');
-      li.className = 'track' + (t.id === h.current ? ' on' : '');
-      const b = document.createElement('button');
-      b.className = 'name'; b.textContent = t.name; b.onclick = () => h.play(t.id);
-      const x = document.createElement('button');
-      x.className = 'del'; x.textContent = 'Togli'; x.setAttribute('aria-label', `Togli ${t.name}`);
+      const li = html('<li class="track"><button class="name cut"></button><button class="plain">Togli</button></li>');
+      li.classList.toggle('on', t.id === h.current);
+      const [b, x] = li.children;
+      b.textContent = t.name;
+      b.disabled = !!h.live;
+      b.onclick = () => h.play(t.id);
+      x.setAttribute('aria-label', `Togli ${t.name}`);
       x.onclick = () => h.removeTrack(t.id);
-      li.append(b, x);
       return li;
     }));
   }
   const tr = h.tracks.find((t) => t.id === h.current);
-  text($('#now'), cal ? 'Allineamento' : h.loading ? 'Aspetto che tutti siano pronti…' : tr ? tr.name : 'Nessun brano in ascolto');
+  text($('#now'), cal ? 'Allineamento in corso' : h.loading ? 'Aspetto che tutti siano pronti…' : tr ? tr.name : 'Scegli un brano');
   const go = $('#go');
   const on = h.engine.target.playing && !cal;
   if (go.dataset.on !== String(on)) { go.dataset.on = on; go.innerHTML = on ? ICON.pause : ICON.play; go.setAttribute('aria-label', on ? 'Pausa' : 'Riproduci'); }
@@ -231,29 +348,39 @@ function drawHost() {
 }
 
 function drawTime() {
-  if (!(party instanceof Host)) return;
+  if (!(party instanceof Host) || !$('#time')) return;
   const real = party.current && !party.calibrating;
   const p = real ? Math.min(party.engine.position(), party.duration) : 0;
-  text($('#time'), real ? `${fmt(p)} / ${fmt(party.duration)}` : '');
+  text($('#time'), real ? `${fmt(p)} di ${fmt(party.duration)}` : '');
   const s = $('#seek');
-  if (!s.dataset.drag) s.value = real && party.duration ? (p / party.duration) * 1000 : 0;
-  $('#wake').hidden = !party.engine.blocked;
+  if (!s.dataset.drag) { s.value = real && party.duration ? (p / party.duration) * 1000 : 0; fill(s); }
+  $('#wake').hidden = !party.engine.blocked || !!party.live;
+  if (party.live) {
+    text($('#livehint'), party.liveSilent
+      ? 'Non sento musica. Premi play nella tua app. Se sta già suonando, quell’app non permette la diretta (per esempio SoundCloud).'
+      : 'Fai partire la musica nella tua app: arriva alle casse dopo circa un secondo.');
+  }
 }
 
 function guestView() {
-  app.className = '';
+  app.className = 'guest';
+  app.style.setProperty('--hue', hue(party.hue));
   app.innerHTML = `
-    <header class="row between"><h2 id="who"></h2><button class="alt" id="leave">Esci</button></header>
     <button class="wake" id="wake" hidden>Audio in pausa. Tocca per riattivarlo</button>
-    ${cones()}
-    <section class="stack"><p id="st" aria-live="polite"></p><h2 id="now" style="font-size:28px;line-height:1.15;overflow-wrap:anywhere"></h2></section>
-    <section class="stack" id="tune"><p>Se questa cassa arriva dopo le altre, dalle più anticipo.</p></section>
-    <p>Tieni Coro aperto e lo schermo acceso: se blocchi il telefono la musica può fermarsi.</p>`;
+    <header class="stage"><canvas aria-hidden="true"></canvas>
+      <div class="top row between"><h2 class="cut" id="who"></h2><button class="ghost" id="leave">Esci</button></div>
+      <div class="now"><p id="st" aria-live="polite"></p><strong id="now"></strong></div></header>
+    <section class="panel stack" id="tune"><p class="small">Tieni Coro aperto e lo schermo acceso, altrimenti la musica può fermarsi.</p></section>`;
   $('#leave').onclick = () => { party.close(); home(); };
   $('#wake').onclick = async () => { await party.engine.unlock(); drawGuest(); };
-  const off = slider('Anticipo', -600, 600, 5, party.engine.offsetMs, ms, null, (v) => { party.setOffset(v); store.set('offset', v); });
-  $('#tune').append(off);
-  party.onoffset = (v) => { off.put(v); store.set('offset', v); };
+  const [time, btns] = timing(party.engine.offsetMs, (v) => { party.setOffset(v); store.set('offset', v); });
+  $('#tune').prepend(time, btns);
+  party.onoffset = (v) => { time.put(v); store.set('offset', v); };
+  const cv = $('canvas');
+  new Field(cv, () => [{
+    x: cv.clientWidth / 2, y: cv.clientHeight * 0.44, r: 58, hue: hue(party?.hue ?? 1),
+    on: !!party?.live || !!party?.engine.target.playing,
+  }], () => party?.level?.() ?? 0);
   drawGuest();
 }
 
@@ -267,10 +394,10 @@ function drawGuest() {
   const cal = t.id === CLICK_ID;
   const tr = g.tracks.find((x) => x.id === (t.id || g.wantId));
   text($('#st'), g.status === 'lost' ? 'Collegamento perso, riprovo…'
-    : g.failed ? 'Questo telefono non riesce a leggere il brano'
-    : g.progress != null ? `Ricevo il brano: ${g.progress}%`
+    : g.failed ? 'Questo telefono non riesce a riprodurre la musica'
+    : g.progress != null && !g.live ? `Ricevo il brano: ${g.progress}%`
     : `Alla festa di ${g.hostName}`);
-  text($('#now'), cal ? 'Allineamento in corso' : t.id && tr ? tr.name : 'In attesa della musica');
+  text($('#now'), g.live ? 'In diretta' : cal ? 'Allineamento in corso' : t.id && tr ? tr.name : 'In attesa della musica');
 }
 
 home();
